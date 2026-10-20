@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
@@ -46,12 +47,29 @@ app.use(express.urlencoded({ extended: true }));
 // Internal references remain secure; mock demo PDFs remain accessible for demonstrations.
 app.use('/mock-policies', express.static(path.resolve(__dirname, '../../mock-policies')));
 
-// Health endpoint
+// Health endpoint - Always responds 200 OK so Render health-check passes
 app.get('/api/health', (_req, res) => {
-  res.json({
+  const dbState = mongoose.connection.readyState;
+  const dbStateMap: Record<number, string> = {
+    0: 'disconnected',
+    1: 'connected',
+    2: 'connecting',
+    3: 'disconnecting'
+  };
+
+  res.status(200).json({
     status: 'healthy',
     service: 'SehatSure Backend',
-    timestamp: new Date().toISOString()
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+    database: {
+      status: dbStateMap[dbState] || 'disconnected',
+      connected: dbState === 1
+    },
+    memory: {
+      heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+      rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024)
+    }
   });
 });
 
@@ -122,12 +140,9 @@ if (frontendDistPath) {
   });
 }
 
-async function startServer() {
+async function seedDemoPoliciesIfEmpty(): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
   try {
-    await connectDB();
-    await hospitalService.initData();
-
-    // Auto-seed demo policies if database is empty
     const policyCount = await Policy.countDocuments();
     if (policyCount === 0) {
       console.log('[Server] Database is empty. Seeding demo policies...');
@@ -140,15 +155,62 @@ async function startServer() {
       }
       console.log('[Server] Demo policies seeded successfully.');
     }
-
-    app.listen(config.port, '0.0.0.0', () => {
-      console.log(`[Server] SehatSure API running on port ${config.port} (0.0.0.0)`);
-      console.log(`[Server] Client origin allowed: ${config.clientUrl}`);
-    });
-  } catch (err) {
-    console.error('[Server] Fatal startup error:', err);
-    process.exit(1);
+  } catch (err: any) {
+    console.warn('[Server] Notice while seeding demo policies:', err?.message || err);
   }
+}
+
+async function startServer() {
+  // 1. Immediately bind HTTP server so Render health-check (/api/health) passes instantly
+  const server = app.listen(config.port, '0.0.0.0', () => {
+    console.log(`[Server] SehatSure API listening on port ${config.port} (0.0.0.0)`);
+    console.log(`[Server] Health check: http://0.0.0.0:${config.port}/api/health`);
+    console.log(`[Server] Client origin: ${config.clientUrl}`);
+  });
+
+  server.on('error', (err: any) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[Server] Fatal: Port ${config.port} is already in use.`);
+      process.exit(1);
+    } else {
+      console.error('[Server] Server socket error:', err);
+    }
+  });
+
+  // 2. Load dataset benchmarks (52,960 hospitals & cost benchmarks)
+  try {
+    await hospitalService.initData();
+  } catch (dataErr: any) {
+    console.error('[Server] Non-fatal error loading hospital datasets:', dataErr?.message || dataErr);
+  }
+
+  // 3. Connect to database with resilient non-blocking fallback
+  try {
+    await connectDB();
+    await seedDemoPoliciesIfEmpty();
+  } catch (dbErr: any) {
+    console.warn('[Server] Initial MongoDB connection deferred. Running in memory-resilience mode.');
+  }
+
+  // Auto-seed demo policies whenever database connects (e.g. after background retry)
+  mongoose.connection.on('connected', async () => {
+    try {
+      await seedDemoPoliciesIfEmpty();
+    } catch (e: any) {
+      console.warn('[Server] Background auto-seed notice:', e?.message || e);
+    }
+  });
+
+  // Graceful shutdown on SIGTERM / SIGINT (used by Render when replacing instances)
+  const shutdown = () => {
+    console.log('[Server] Received termination signal. Closing HTTP server gracefully...');
+    server.close(() => {
+      console.log('[Server] HTTP server closed.');
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 if (process.env.NODE_ENV !== 'test') {

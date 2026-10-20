@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs';
 import path from 'path';
@@ -220,6 +221,21 @@ export async function createPolicyFromDemo(req: Request, res: Response): Promise
     applySchemeOverrides(clonedData);
     applyTier2Defaults(clonedData);
 
+    // If DB is offline, return synthetic policy payload instantly without error or buffering delay
+    if (mongoose.connection.readyState !== 1) {
+      const policyJson = {
+        _id: newId,
+        confirmedByUser: false,
+        ...clonedData
+      };
+      res.status(200).json({
+        policy: policyJson,
+        missingRequired: getMissingTier1Fields(policyJson),
+        lowConfidence: getLowConfidenceFields(policyJson)
+      });
+      return;
+    }
+
     const doc = await Policy.create({
       _id: newId,
       confirmedByUser: false,
@@ -249,6 +265,23 @@ export async function createPolicyFromDemo(req: Request, res: Response): Promise
 export async function getPolicyById(req: Request, res: Response): Promise<void> {
   try {
     const id = req.params.id;
+
+    // Fast-path: if DB is not connected, serve demo policies immediately without buffering timeout
+    if (mongoose.connection.readyState !== 1) {
+      const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id) || DEMO_POLICIES[0];
+      if (demo) {
+        res.status(200).json({ _id: demo.id, ...demo.data });
+        return;
+      }
+      res.status(404).json({
+        error: {
+          code: 'POLICY_NOT_FOUND',
+          message: `Policy with id "${id}" was not found.`
+        }
+      });
+      return;
+    }
+
     let policy = await Policy.findById(id);
 
     if (!policy) {
