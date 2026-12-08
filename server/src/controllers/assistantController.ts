@@ -27,6 +27,15 @@ export async function askAssistant(req: Request, res: Response): Promise<void> {
       data: response
     });
   } catch (err: any) {
+    if (err?.statusCode === 404) {
+      res.status(404).json({
+        error: {
+          code: err.code || 'NOT_FOUND',
+          message: err.message || 'Referenced policy or claim record not found.'
+        }
+      });
+      return;
+    }
     console.error('[AssistantController Error]:', err);
     res.status(500).json({
       error: {

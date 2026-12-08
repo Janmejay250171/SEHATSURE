@@ -250,9 +250,21 @@ export async function linkPolicyToUser(req: Request, res: Response): Promise<voi
     }
 
     const { policyId } = req.body;
-    if (policyId && !user.savedPolicyIds.includes(policyId)) {
-      user.savedPolicyIds.push(policyId);
-      await user.save();
+    if (policyId) {
+      const existingPolicy = await Policy.findById(policyId);
+      if (!existingPolicy) {
+        res.status(404).json({
+          error: {
+            code: 'POLICY_NOT_FOUND',
+            message: `Policy "${policyId}" was not found.`
+          }
+        });
+        return;
+      }
+      if (!user.savedPolicyIds.includes(policyId)) {
+        user.savedPolicyIds.push(policyId);
+        await user.save();
+      }
     }
 
     res.json({ success: true, savedPolicyIds: user.savedPolicyIds });

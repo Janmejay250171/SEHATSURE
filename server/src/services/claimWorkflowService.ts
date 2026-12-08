@@ -40,7 +40,7 @@ import { billExtractionService } from './billExtractionService.js';
 import { ClaimAssessment } from '../models/Claim.js';
 import { PolicyVersion } from '../models/PolicyVersion.js';
 import { Policy } from '../models/Policy.js';
-import { getOrgContext } from '../middleware/orgContext.js';
+import { DEFAULT_PUBLIC_ORG_ID, getCurrentOrgId, getOrgContext } from '../middleware/orgContext.js';
 import { maskPiiInObject } from './piiMaskingService.js';
 
 interface ClaimStateWithHistory extends ClaimAssessmentState {
@@ -207,8 +207,13 @@ export class ClaimWorkflowService {
   // ==========================================================================
 
   public async getClaim(claimId: string, userId?: string | null): Promise<ClaimStateWithHistory | null> {
+    const activeOrg = getOrgContext()?.organizationId || null;
+
     if (this.memoryClaims.has(claimId)) {
       const claim = this.memoryClaims.get(claimId)!;
+      if (activeOrg && (claim.organizationId || DEFAULT_PUBLIC_ORG_ID) !== activeOrg) {
+        return null;
+      }
       if (userId && claim.userId && claim.userId !== userId) {
         throw new Error('ACCESS_DENIED: You are not authorized to access this claim record.');
       }
@@ -218,6 +223,9 @@ export class ClaimWorkflowService {
     if (mongoose.connection.readyState === 1) {
       const doc = await ClaimAssessment.findById(claimId).lean();
       if (doc) {
+        if (activeOrg && ((doc as any).organizationId || DEFAULT_PUBLIC_ORG_ID) !== activeOrg) {
+          return null;
+        }
         return doc as any;
       }
     }
@@ -644,13 +652,21 @@ export class ClaimWorkflowService {
       settlementDate: string | null;
     }>;
   }> {
+    const activeOrg = getOrgContext()?.organizationId || null;
     const claimMap = new Map<string, any>();
     for (const [id, c] of this.memoryClaims.entries()) {
-      claimMap.set(id, c);
+      if (!activeOrg || (c.organizationId || DEFAULT_PUBLIC_ORG_ID) === activeOrg) {
+        claimMap.set(id, c);
+      }
     }
     if (mongoose.connection.readyState === 1) {
       try {
-        const dbClaims = await ClaimAssessment.find({})
+        const dbFilter: any = activeOrg
+          ? activeOrg === DEFAULT_PUBLIC_ORG_ID
+            ? { $or: [{ organizationId: activeOrg }, { organizationId: null }] }
+            : { organizationId: activeOrg }
+          : {};
+        const dbClaims = await ClaimAssessment.find(dbFilter)
           .sort({ updatedAt: -1 })
           .limit(500)
           .lean();

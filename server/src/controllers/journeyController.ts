@@ -85,8 +85,22 @@ export async function processJourneyEvent(req: Request, res: Response): Promise<
     }
 
     // Resolve Policy
-    const policy = (await resolvePolicy(policyId)) || {
-      _id: policyId || 'demo_policy',
+    let resolvedPolicy: PolicyDocument | null = null;
+    if (policyId) {
+      resolvedPolicy = await resolvePolicy(policyId);
+      if (!resolvedPolicy) {
+        res.status(404).json({
+          error: {
+            code: 'POLICY_NOT_FOUND',
+            message: `Policy "${policyId}" was not found.`
+          }
+        });
+        return;
+      }
+    }
+
+    const policy = resolvedPolicy || {
+      _id: 'demo_policy',
       confirmedByUser: true,
       insurer: 'HDFC ERGO General Insurance',
       insurerAliases: ['HDFC ERGO', 'HDFC'],

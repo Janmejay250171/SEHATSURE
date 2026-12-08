@@ -78,6 +78,9 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// Central Org-Level Isolation & Access Audit Middleware across all API endpoints
+app.use('/api', enforceOrgIsolation());
+
 // Feature 1: Policy Routes
 app.use('/api/policy', policyRoutes);
 
@@ -90,20 +93,17 @@ app.use('/api/journey', journeyRoutes);
 // Authentication & Profile Routes
 app.use('/api/auth', authRoutes);
 
-// Central Org-Level Isolation & Access Audit Middleware (NOT route-by-route)
-app.use('/api/claims/bundles', enforceOrgIsolation({ isPilotRoute: true }));
-
 // Feature FIN-01: Claim Adjudication, Bill Ingestion & Reassessment Routes
 app.use('/api/claims', claimRoutes);
 
-// Pilot Privacy Gate, Access Logs & Guaranteed Org Purge Routes
-app.use('/api/pilot', enforceOrgIsolation({ isPilotRoute: true }), pilotRoutes);
+// Pilot Privacy Gate & Access Logs Routes
+app.use('/api/pilot', pilotRoutes);
 
 // Global Voice & Text Assistant: Ask SehatSure
 app.use('/api/assistant', assistantRoutes);
 
-// Priority 5: Durable Original Document Storage & Historical Analysis Retrieval (Org-Isolated)
-app.use('/api/documents', enforceOrgIsolation({ isPilotRoute: false }), documentRoutes);
+// Priority 5: Durable Original Document Storage & Historical Analysis Retrieval
+app.use('/api/documents', documentRoutes);
 
 // 404 handler for unknown API routes
 app.use('/api/*', (_req, res) => {

@@ -61,6 +61,7 @@ export async function uploadBill(req: Request, res: Response): Promise<void> {
         originalFilename: file.originalname,
         mimeType: file.mimetype,
         category,
+        organizationId: req.organizationId || null,
         userId: user?._id?.toString() || 'anonymous',
         relatedEntityId: result.billId,
         analysisSnapshot: result,

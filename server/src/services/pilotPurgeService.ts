@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,8 +8,8 @@ import { ClaimBundle } from '../models/ClaimBundle.js';
 import { BatchAuditJob } from '../models/BatchAuditJob.js';
 import { SavedDocument } from '../models/SavedDocument.js';
 import { ClaimAssessment } from '../models/Claim.js';
-import { PilotAccessLog } from '../models/PilotAccessLog.js';
 import { Policy } from '../models/Policy.js';
+import { PurgeCertificate, PurgeCertificateRecord } from '../models/PurgeCertificate.js';
 import { batchAuditService } from './batchAuditService.js';
 import { claimWorkflowService } from './claimWorkflowService.js';
 import { documentStorageService } from './documentStorageService.js';
@@ -26,7 +27,6 @@ export interface OrgPurgeVerification {
   savedDocumentsRemaining: number;
   claimsRemaining: number;
   policiesRemaining: number;
-  accessLogsRemaining: number;
   gridFsFilesRemaining: number;
   gridFsChunksRemaining: number;
   llmCacheEntriesRemaining: number;
@@ -34,24 +34,7 @@ export interface OrgPurgeVerification {
   allZero: boolean;
 }
 
-export interface OrgPurgeReceipt {
-  organizationId: string;
-  purgedAt: string;
-  deleted: {
-    claimBundles: number;
-    batchJobs: number;
-    claims: number;
-    savedDocuments: number;
-    gridFsFiles: number;
-    gridFsChunks: number;
-    diskStorageFiles: number;
-    tempUploadFiles: number;
-    policies: number;
-    llmCacheEntries: number;
-    accessLogs: number;
-  };
-  verification: OrgPurgeVerification;
-}
+export interface OrgPurgeReceipt extends PurgeCertificateRecord {}
 
 function purgeOrgTempFiles(organizationId: string, linkedPolicyIds: string[]): number {
   let deleted = 0;
@@ -102,7 +85,6 @@ export async function verifyOrgPurged(organizationId: string): Promise<OrgPurgeV
   let savedDocumentsRemaining = 0;
   let claimsRemaining = 0;
   let policiesRemaining = 0;
-  let accessLogsRemaining = await pilotAccessLogService.countForOrg(organizationId);
   let gridFsFilesRemaining = 0;
   let gridFsChunksRemaining = 0;
 
@@ -115,10 +97,6 @@ export async function verifyOrgPurged(organizationId: string): Promise<OrgPurgeV
     savedDocumentsRemaining = await SavedDocument.countDocuments({ organizationId });
     claimsRemaining = await ClaimAssessment.countDocuments({ organizationId });
     policiesRemaining = await Policy.countDocuments({ organizationId });
-    accessLogsRemaining = Math.max(
-      accessLogsRemaining,
-      await PilotAccessLog.countDocuments({ organizationId })
-    );
 
     const db = mongoose.connection.db;
     if (db) {
@@ -144,7 +122,6 @@ export async function verifyOrgPurged(organizationId: string): Promise<OrgPurgeV
     savedDocumentsRemaining === 0 &&
     claimsRemaining === 0 &&
     policiesRemaining === 0 &&
-    accessLogsRemaining === 0 &&
     gridFsFilesRemaining === 0 &&
     gridFsChunksRemaining === 0 &&
     llmCacheEntriesRemaining === 0 &&
@@ -157,7 +134,6 @@ export async function verifyOrgPurged(organizationId: string): Promise<OrgPurgeV
     savedDocumentsRemaining,
     claimsRemaining,
     policiesRemaining,
-    accessLogsRemaining,
     gridFsFilesRemaining,
     gridFsChunksRemaining,
     llmCacheEntriesRemaining,
@@ -167,16 +143,26 @@ export async function verifyOrgPurged(organizationId: string): Promise<OrgPurgeV
 }
 
 /**
- * Executes a full hard-purge across Mongo collections, GridFS files/chunks,
- * disk temp/storage files, queued batch payloads, cached LLM outputs, and org access logs.
+ * Executes a CLI/operator hard-purge across Mongo collections, GridFS files/chunks,
+ * disk temp/storage files, queued batch payloads, and cached LLM outputs.
+ * PilotAccessLog is intentionally preserved under its own retention policy, and a PII-free
+ * PurgeCertificate is written to the separate `PurgeCertificate` collection (never purged).
  */
-export async function purgeOrganizationPilotData(organizationId: string): Promise<OrgPurgeReceipt> {
+export async function purgeOrganizationPilotData(
+  organizationId: string,
+  operator?: string
+): Promise<OrgPurgeReceipt> {
   if (!organizationId || !organizationId.trim()) {
     throw new Error('organizationId is required to purge pilot data.');
   }
   const cleanOrg = organizationId.trim();
+  const cleanOperator =
+    (operator && operator.trim()) ||
+    process.env.PURGE_OPERATOR ||
+    process.env.USER ||
+    process.env.USERNAME ||
+    'cli-operator';
 
-  // Collect policyIds linked to org before deleting policies/bundles
   const linkedPolicyIds: string[] = [];
   if (mongoose.connection.readyState === 1) {
     const orgPolicies = await Policy.find({ organizationId: cleanOrg }, { _id: 1 }).lean();
@@ -195,13 +181,30 @@ export async function purgeOrganizationPilotData(organizationId: string): Promis
   }
 
   const llmCacheEntriesDeleted = orgLlmOutputCache.purgeOrg(cleanOrg);
-  const accessLogsDeleted = await pilotAccessLogService.purgeForOrg(cleanOrg);
+  const accessLogsPreserved = await pilotAccessLogService.countForOrg(cleanOrg);
 
   const verification = await verifyOrgPurged(cleanOrg);
+  const purgedAt = new Date().toISOString();
+  const certificateId = `pcert_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
-  return {
+  await pilotAccessLogService.record({
     organizationId: cleanOrg,
-    purgedAt: new Date().toISOString(),
+    actorUserId: cleanOperator,
+    action: 'CLI_PURGE_COMPLETED',
+    method: 'CLI',
+    path: `cli://purge/${cleanOrg}`,
+    resourceId: certificateId,
+    statusCode: verification.allZero ? 200 : 500,
+    outcome: verification.allZero ? 'SUCCESS' : 'ERROR',
+    details: `Purge certificate ${certificateId} issued by ${cleanOperator}`
+  });
+
+  const certificate: PurgeCertificateRecord = {
+    _id: certificateId,
+    certificateId,
+    organizationId: cleanOrg,
+    operator: cleanOperator,
+    purgedAt,
     deleted: {
       claimBundles: bundleRes.deletedBundles,
       batchJobs: bundleRes.deletedBatchJobs,
@@ -212,9 +215,26 @@ export async function purgeOrganizationPilotData(organizationId: string): Promis
       diskStorageFiles: docRes.deletedDiskFiles,
       tempUploadFiles: tempUploadFilesDeleted,
       policies: policiesDeleted,
-      llmCacheEntries: llmCacheEntriesDeleted,
-      accessLogs: accessLogsDeleted
+      llmCacheEntries: llmCacheEntriesDeleted
     },
-    verification
+    accessLogsPreserved: accessLogsPreserved + 1,
+    verification: {
+      claimBundlesRemaining: verification.claimBundlesRemaining,
+      batchJobsRemaining: verification.batchJobsRemaining,
+      savedDocumentsRemaining: verification.savedDocumentsRemaining,
+      claimsRemaining: verification.claimsRemaining,
+      policiesRemaining: verification.policiesRemaining,
+      gridFsFilesRemaining: verification.gridFsFilesRemaining,
+      gridFsChunksRemaining: verification.gridFsChunksRemaining,
+      llmCacheEntriesRemaining: verification.llmCacheEntriesRemaining,
+      tempUploadFilesRemaining: verification.tempUploadFilesRemaining,
+      allZero: verification.allZero
+    }
   };
+
+  if (mongoose.connection.readyState === 1) {
+    await PurgeCertificate.create(certificate);
+  }
+
+  return certificate;
 }

@@ -77,15 +77,29 @@ export class AssistantService {
     const targetPolicyId = context.policyId;
     if (targetPolicyId) {
       policyData = await this.resolvePolicy(targetPolicyId, userId);
-      if (policyData) {
-        provenance = 'Policy Grounded';
-        policyContextText = this.formatPolicyContext(policyData);
+      if (!policyData) {
+        const err: any = new Error(`Policy "${targetPolicyId}" not found.`);
+        err.statusCode = 404;
+        err.code = 'POLICY_NOT_FOUND';
+        throw err;
       }
+      provenance = 'Policy Grounded';
+      policyContextText = this.formatPolicyContext(policyData);
     }
 
     // Check Claims context
     let claimContextText = '';
-    if (context.currentView === 'claims' || context.claimId || context.scenarioId || /claim|deduct|disallow|cholecystectomy|rhinoplasty|bioresonance|robotic/i.test(message)) {
+    if (context.claimId) {
+      const claimDoc = await claimWorkflowService.getClaim(context.claimId, userId);
+      if (!claimDoc) {
+        const err: any = new Error(`Claim "${context.claimId}" not found.`);
+        err.statusCode = 404;
+        err.code = 'CLAIM_NOT_FOUND';
+        throw err;
+      }
+      claimContextText = `Claim ${claimDoc.claimId} (Status: ${claimDoc.status}, Billed: ₹${((claimDoc.ledger?.totalClaimedPaise || claimDoc.bill.originalBillTotalPaise || 0) / 100).toFixed(2)})`;
+      provenance = 'Claim Engine';
+    } else if (context.currentView === 'claims' || context.scenarioId || /claim|deduct|disallow|cholecystectomy|rhinoplasty|bioresonance|robotic/i.test(message)) {
       claimContextText = await this.resolveClaimContext(context.claimId || context.scenarioId);
       if (claimContextText) {
         provenance = 'Claim Engine';
@@ -252,15 +266,10 @@ ${deterministicPolicyAnswer?.answer ? `--- DETERMINISTIC POLICY ANALYSIS ---\n${
       };
     }
 
-    // 2. Query MongoDB Policy collection
+    // 2. Query MongoDB Policy collection (centrally org-scoped via PolicySchema pre-hook)
     try {
       if (Policy.db.readyState === 1) {
-        const query: any = { _id: policyId };
-        // If user is authenticated and not admin, restrict to user's policies or public demo
-        if (userId) {
-          query.$or = [{ userId }, { isDemo: true }];
-        }
-        const doc = await Policy.findOne(query);
+        const doc = await Policy.findById(policyId);
         if (doc) return doc.toJSON();
       }
     } catch (e) {

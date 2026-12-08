@@ -104,12 +104,18 @@ export function enforceOrgIsolation(options: { isPilotRoute?: boolean } = {}) {
       // Authenticated user bound to an organization cannot override org via header
       const organizationId = userOrg || headerOrg || DEFAULT_PUBLIC_ORG_ID;
       const actorUserId = user?._id?.toString() || null;
+      const url = req.originalUrl || req.path || '';
+      const isPilotRoute =
+        Boolean(options.isPilotRoute) ||
+        url.includes('/bundles') ||
+        url.includes('/pilot') ||
+        organizationId !== DEFAULT_PUBLIC_ORG_ID;
 
       const ctx: OrgRequestContext = {
         organizationId,
         actorUserId,
-        isPilotRoute: Boolean(options.isPilotRoute),
-        skipAccessLog: req.originalUrl.includes('/purge')
+        isPilotRoute,
+        skipAccessLog: url.startsWith('/api/health')
       };
 
       req.organizationId = organizationId;

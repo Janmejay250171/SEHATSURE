@@ -16,6 +16,7 @@ import { policySegmentationEngine } from '../services/policySegmentationEngine.j
 import { policyEvidenceValidator } from '../services/policyEvidenceValidator.js';
 import { documentStorageService } from '../services/documentStorageService.js';
 import { getUserFromRequest } from './authController.js';
+import { getCurrentOrgId } from '../middleware/orgContext.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,8 +49,11 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    const organizationId = getCurrentOrgId();
     const policyId = `pol_${Date.now()}_${uuidv4().substring(0, 6)}`;
-    const savedPdfPath = path.join(uploadsDir, `${policyId}.pdf`);
+    const safeOrgPrefix = organizationId.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const tempFilename = `${safeOrgPrefix}__${policyId}.pdf`;
+    const savedPdfPath = path.join(uploadsDir, tempFilename);
     fs.writeFileSync(savedPdfPath, file.buffer);
 
     // Phase 3: Multi-Page Document Ingestion & Structural Analysis
@@ -92,7 +96,7 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
     // Apply Tier 2 Defaults
     applyTier2Defaults(extractedData);
 
-    extractedData.rawTextRef = `uploads/${policyId}.pdf`;
+    extractedData.rawTextRef = `uploads/${tempFilename}`;
     const authUser = await getUserFromRequest(req);
     const ownerUserId = authUser?._id?.toString() || null;
 
@@ -101,6 +105,7 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
       const policyDoc = await Policy.create({
         _id: policyId,
         ownerUserId,
+        organizationId,
         confirmedByUser: false,
         ...extractedData
       });
@@ -109,6 +114,7 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
       policyJson = {
         _id: policyId,
         ownerUserId,
+        organizationId,
         confirmedByUser: false,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -128,6 +134,7 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
         originalFilename: file.originalname,
         mimeType: file.mimetype || 'application/pdf',
         category: 'policy',
+        organizationId,
         userId: ownerUserId || 'anonymous',
         relatedEntityId: policyId,
         analysisSnapshot: policyJson,
@@ -310,7 +317,7 @@ export async function getPolicyById(req: Request, res: Response): Promise<void> 
     }
 
     if (!policy) {
-      const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id) || DEMO_POLICIES[0];
+      const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id);
       if (demo) {
         try {
           policy = await Policy.create({
@@ -361,7 +368,7 @@ export async function updatePolicy(req: Request, res: Response): Promise<void> {
     }
 
     if (!policy) {
-      const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id) || DEMO_POLICIES[0];
+      const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id);
       if (demo) {
         try {
           policy = await Policy.create({

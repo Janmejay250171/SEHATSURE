@@ -28,8 +28,14 @@ async function resolvePolicy(policyId?: string, fallbackPolicy?: Partial<PolicyD
         return doc.toJSON() as PolicyDocument;
       }
     } catch {
-      // MongoDB query failed or not an ObjectId, fallback below
+      // MongoDB query failed or not an ObjectId
     }
+
+    // Explicit non-demo policyId not found in caller's org -> 404 (never leak or silently fall back)
+    const err: any = new Error(`Policy "${policyId}" not found.`);
+    err.statusCode = 404;
+    err.code = 'POLICY_NOT_FOUND';
+    throw err;
   }
 
   if (fallbackPolicy && fallbackPolicy.insurer) {
@@ -164,6 +170,10 @@ export async function searchHospitals(req: Request, res: Response): Promise<void
       hospitals: result.hospitals
     });
   } catch (err: any) {
+    if (err?.statusCode === 404) {
+      res.status(404).json({ error: { code: err.code || 'POLICY_NOT_FOUND', message: err.message } });
+      return;
+    }
     console.error('[Search Hospitals Error]:', err);
     res.status(500).json({ error: { message: err.message || 'Failed to search hospitals.' } });
   }
@@ -216,6 +226,10 @@ export async function getHospitalCostBreakdown(req: Request, res: Response): Pro
       ...breakdown
     });
   } catch (err: any) {
+    if (err?.statusCode === 404) {
+      res.status(404).json({ error: { code: err.code || 'POLICY_NOT_FOUND', message: err.message } });
+      return;
+    }
     console.error('[Hospital Breakdown Error]:', err);
     res.status(500).json({ error: { message: err.message || 'Failed to generate bill breakdown.' } });
   }
@@ -251,6 +265,10 @@ export async function recalculateScenario(req: Request, res: Response): Promise<
     });
     res.json(result);
   } catch (err: any) {
+    if (err?.statusCode === 404) {
+      res.status(404).json({ error: { code: err.code || 'POLICY_NOT_FOUND', message: err.message } });
+      return;
+    }
     console.error('[Recalculate Scenario Error]:', err);
     res.status(500).json({ error: { message: err.message || 'Failed to recalculate scenario.' } });
   }

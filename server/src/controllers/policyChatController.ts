@@ -16,6 +16,17 @@ export async function askPolicyQuestion(req: Request, res: Response): Promise<vo
       return;
     }
 
+    const policy = await policyChatService.getPolicyDocument(policyId);
+    if (!policy) {
+      res.status(404).json({
+        error: {
+          code: 'POLICY_NOT_FOUND',
+          message: `Policy "${policyId}" was not found.`
+        }
+      });
+      return;
+    }
+
     const response = await policyChatService.answerQuestion({
       policyId,
       message: message.trim(),

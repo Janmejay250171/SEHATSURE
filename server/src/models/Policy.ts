@@ -1,5 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import { PolicyDocument } from '../types/policy.js';
+import { getOrgContext } from '../middleware/orgContext.js';
 
 export interface PolicyModelType extends Omit<PolicyDocument, '_id'> {
   _id: string;
@@ -124,5 +125,30 @@ const PolicySchema = new Schema<PolicyModelType>(
     }
   }
 );
+
+const POLICY_ORG_SCOPE_HOOKS = [
+  'find',
+  'findOne',
+  'findOneAndUpdate',
+  'findOneAndDelete',
+  'deleteOne',
+  'countDocuments'
+] as const;
+
+for (const hook of POLICY_ORG_SCOPE_HOOKS) {
+  PolicySchema.pre(hook, function (this: any) {
+    const ctx = getOrgContext();
+    if (!ctx) return;
+    const currentFilter = this.getFilter() || {};
+    const orgScope = {
+      $or: [{ organizationId: ctx.organizationId }, { organizationId: null }]
+    };
+    if (currentFilter.$and) {
+      this.setQuery({ ...currentFilter, $and: [...currentFilter.$and, orgScope] });
+    } else {
+      this.setQuery({ $and: [currentFilter, orgScope] });
+    }
+  });
+}
 
 export const Policy = mongoose.model<PolicyModelType>('Policy', PolicySchema);

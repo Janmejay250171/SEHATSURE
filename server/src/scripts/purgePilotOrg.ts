@@ -4,20 +4,21 @@ import { purgeOrganizationPilotData } from '../services/pilotPurgeService.js';
 
 async function main() {
   const orgId = process.argv[2];
+  const operatorArg = process.argv[3];
   if (!orgId) {
-    console.error('Usage: tsx src/scripts/purgePilotOrg.ts <organizationId>');
+    console.error('Usage: tsx src/scripts/purgePilotOrg.ts <organizationId> [operator]');
     process.exit(1);
   }
 
   await connectDB();
-  const receipt = await purgeOrganizationPilotData(orgId);
-  console.log(JSON.stringify(receipt, null, 2));
+  const certificate = await purgeOrganizationPilotData(orgId, operatorArg);
+  console.log(JSON.stringify(certificate, null, 2));
 
   if (mongoose.connection.readyState === 1) {
     await mongoose.disconnect();
   }
 
-  if (!receipt.verification.allZero) {
+  if (!certificate.verification.allZero) {
     console.error('Purge verification failed: non-zero records remain.');
     process.exit(2);
   }

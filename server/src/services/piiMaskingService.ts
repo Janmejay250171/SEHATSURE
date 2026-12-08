@@ -63,9 +63,20 @@ const EXPLICIT_PII_KEYS = new Set([
 ]);
 
 export function pseudonymizePatientName(name: string, organizationId?: string | null): string {
+  const key = (process.env.PII_PSEUDONYM_KEY || '').trim();
+  if (!key) {
+    throw new Error(
+      'PII_PSEUDONYM_KEY environment variable is required for patient pseudonymization (fail-closed).'
+    );
+  }
   const normalized = name.trim().toLowerCase().replace(/\s+/g, ' ');
-  const salt = organizationId || 'default-org';
-  const digest = crypto.createHash('sha256').update(`${salt}:${normalized}`).digest('hex').slice(0, 8).toUpperCase();
+  const scope = organizationId || 'default-org';
+  const digest = crypto
+    .createHmac('sha256', key)
+    .update(`${scope}:${normalized}`)
+    .digest('hex')
+    .slice(0, 10)
+    .toUpperCase();
   return `PATIENT_${digest}`;
 }
 
