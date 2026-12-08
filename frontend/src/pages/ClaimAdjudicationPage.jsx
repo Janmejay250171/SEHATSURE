@@ -29,7 +29,10 @@ import {
   reassessClaim,
   compareClaimAssessments,
   recordClaimSettlement,
-  getCalibrationMetrics
+  getCalibrationMetrics,
+  enqueueBatchClaimAudit,
+  getBatchJobStatusApi,
+  getBatchCsvExportUrl
 } from '../services/api';
 import ClaimScenarioSelector from '../components/ClaimScenarioSelector';
 import ClaimLedgerTable from '../components/ClaimLedgerTable';
@@ -87,6 +90,11 @@ export default function ClaimAdjudicationPage({
   const [settlementInsurer, setSettlementInsurer] = useState('');
   const [isSavingSettlement, setIsSavingSettlement] = useState(false);
   const [settlementFeedback, setSettlementFeedback] = useState(null);
+
+  // Batch Retrospective Audit Queue State
+  const [batchJob, setBatchJob] = useState(null);
+  const [isBatchUploading, setIsBatchUploading] = useState(false);
+  const [batchError, setBatchError] = useState(null);
 
   const refreshCalibration = () => {
     getCalibrationMetrics()
@@ -306,6 +314,38 @@ export default function ClaimAdjudicationPage({
     }
   };
 
+  const handleBatchUpload = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setIsBatchUploading(true);
+    setBatchError(null);
+    try {
+      const targetFamilyId = activePolicy?._id || activePolicy?.policyId || policyFamilyId;
+      const job = await enqueueBatchClaimAudit(files, {
+        hospitalName: hospitalName || 'Hospital Pilot Batch',
+        policyFamilyId: targetFamilyId,
+        policyId: activePolicy?._id || null,
+        insurerName: activePolicy?.insurer || null
+      });
+      setBatchJob(job);
+
+      // Poll batch status briefly until finished
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 800));
+        const latest = await getBatchJobStatusApi(job.batchId);
+        setBatchJob(latest);
+        if (latest.status === 'COMPLETED' || latest.status === 'COMPLETED_WITH_ERRORS' || latest.status === 'FAILED') {
+          refreshCalibration();
+          break;
+        }
+      }
+    } catch (err) {
+      setBatchError(err.message || 'Batch upload failed.');
+    } finally {
+      setIsBatchUploading(false);
+    }
+  };
+
   const handleResetToUpload = () => {
     setActiveScenarioId(null);
     setCurrentClaim(null);
@@ -367,7 +407,35 @@ export default function ClaimAdjudicationPage({
                 )}
               </div>
             </div>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <label className="pill-btn pill-btn-ghost" style={{ cursor: 'pointer', fontSize: '12.5px', padding: '7px 12px' }}>
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,image/png,image/jpeg,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={handleBatchUpload}
+                  disabled={isBatchUploading}
+                />
+                {isBatchUploading ? 'Auditing Batch...' : 'Batch Upload Bills (Retrospective)'}
+              </label>
+              <a
+                href={getBatchCsvExportUrl(batchJob?.batchId || null)}
+                className="pill-btn pill-btn-primary"
+                style={{ fontSize: '12.5px', padding: '7px 14px', textDecoration: 'none' }}
+              >
+                Export Excel / CSV
+              </a>
+            </div>
           </div>
+          {batchJob && (
+            <div style={{ marginTop: '10px', fontSize: '12.5px', color: '#0f172a', background: '#ecfeff', padding: '8px 12px', borderRadius: '8px', border: '1px solid #a5f3fc' }}>
+              Batch <strong className="font-mono">{batchJob.batchId}</strong>: <strong>{batchJob.status}</strong> — {batchJob.processedBundles}/{batchJob.totalBundles} processed ({batchJob.succeededBundles} succeeded, {batchJob.failedBundles} failed)
+            </div>
+          )}
+          {batchError && (
+            <div style={{ marginTop: '8px', fontSize: '12.5px', color: '#dc2626' }}>{batchError}</div>
+          )}
         </section>
       )}
 

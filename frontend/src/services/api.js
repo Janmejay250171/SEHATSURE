@@ -347,6 +347,46 @@ export async function getCalibrationMetrics() {
   return data.data;
 }
 
+export async function enqueueBatchClaimAudit(files, meta = {}) {
+  const formData = new FormData();
+  for (const f of files) {
+    formData.append('files', f);
+  }
+  if (meta.hospitalName) formData.append('hospitalName', meta.hospitalName);
+  if (meta.policyFamilyId) formData.append('policyFamilyId', meta.policyFamilyId);
+  if (meta.policyId) formData.append('policyId', meta.policyId);
+  if (meta.tpaName) formData.append('tpaName', meta.tpaName);
+  if (meta.insurerName) formData.append('insurerName', meta.insurerName);
+
+  const res = await fetch('/api/claims/bundles/batch', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error?.message || 'Failed to enqueue batch audit.');
+  }
+  return data.data;
+}
+
+export async function getBatchJobStatusApi(batchId) {
+  const res = await fetch(`/api/claims/bundles/batch/${batchId}`, {
+    headers: getAuthHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error?.message || 'Failed to fetch batch job status.');
+  }
+  return data.data;
+}
+
+export function getBatchCsvExportUrl(batchId = null) {
+  return batchId
+    ? `/api/claims/bundles/batch/${encodeURIComponent(batchId)}/export/csv`
+    : '/api/claims/bundles/export/csv';
+}
+
 export async function askAssistant({ message, history = [], context = {}, language = 'en', token = null }) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
