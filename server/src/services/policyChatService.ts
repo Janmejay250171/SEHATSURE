@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { preparePromptForAi } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
 import { config } from '../config/env.js';
 import { Policy } from '../models/Policy.js';
 import { DEMO_POLICIES } from '../utils/demoData.js';
@@ -1107,10 +1109,15 @@ CORE RULES:
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('PolicyChat Gemini request timed out (15s)')), 15000)
       );
+      const safeContext = preparePromptForAi(JSON.stringify(contextPayload, null, 2), {
+        organizationId: getOrgContext()?.organizationId,
+        isPilot: isCurrentContextPilot(),
+        operation: 'policy_chat'
+      });
       const result = await Promise.race([
         model.generateContent([
           { text: systemPrompt },
-          { text: `CONTEXT:\n${JSON.stringify(contextPayload, null, 2)}` }
+          { text: `CONTEXT:\n${safeContext}` }
         ]),
         timeoutPromise
       ]);

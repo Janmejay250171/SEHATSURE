@@ -83,6 +83,12 @@ export const config = {
   mongodbUri: resolveMongoUri(),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
+  aiNoTrainingConfirmed:
+    process.env.AI_NO_TRAINING_CONFIRMED === 'true' ||
+    process.env.GEMINI_PAID_TIER_CONFIRMED === 'true',
+  requireAiNoTraining: process.env.REQUIRE_AI_NO_TRAINING === 'true',
+  vertexAiProjectId: (process.env.VERTEX_AI_PROJECT_ID || '').trim(),
+  vertexAiLocation: (process.env.VERTEX_AI_LOCATION || 'asia-south1').trim(),
   port: parseInt(process.env.PORT || '5000', 10),
   clientUrl: process.env.CLIENT_URL || 'http://localhost:5173'
 };

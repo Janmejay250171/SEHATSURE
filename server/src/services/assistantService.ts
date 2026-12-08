@@ -1,4 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { preparePromptForAi } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
 import { config } from '../config/env.js';
 import { policyChatService } from './policyChatService.js';
 import { hospitalService } from './hospitalService.js';
@@ -194,12 +196,17 @@ ${deterministicPolicyAnswer?.answer ? `--- DETERMINISTIC POLICY ANALYSIS ---\n${
           .join('\n');
 
         const fullPrompt = `${systemPrompt}\n\n${factsPrompt}\n\n${conversationHistoryText ? `PREVIOUS CONVERSATION:\n${conversationHistoryText}\n\n` : ''}USER QUESTION: ${message}\n\nProvide your response now:`;
+        const safePrompt = preparePromptForAi(fullPrompt, {
+          organizationId: getOrgContext()?.organizationId,
+          isPilot: isCurrentContextPilot(),
+          operation: 'assistant_generate'
+        });
 
         const timeoutPromise = new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('AI Request Timeout (15s)')), 15000)
         );
 
-        const geminiCall = model.generateContent(fullPrompt);
+        const geminiCall = model.generateContent(safePrompt);
         const result: any = await Promise.race([geminiCall, timeoutPromise]);
         const responseText = result.response.text();
 

@@ -38,7 +38,7 @@ export async function getUserFromRequest(req: Request) {
 
 export async function signup(req: Request, res: Response): Promise<void> {
   try {
-    const { name, email, password, confirmPassword } = req.body;
+    const { name, email, password, confirmPassword, organizationId } = req.body;
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       res.status(400).json({ error: { message: 'Name is required.' } });
@@ -75,10 +75,15 @@ export async function signup(req: Request, res: Response): Promise<void> {
 
     const { hash, salt } = hashPassword(password);
     const token = generateToken();
+    const cleanOrgId =
+      typeof organizationId === 'string' && organizationId.trim()
+        ? organizationId.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80)
+        : null;
 
     const newUser = new User({
       name: name.trim(),
       email: emailNorm,
+      organizationId: cleanOrgId,
       passwordHash: hash,
       salt,
       token,
@@ -94,7 +99,8 @@ export async function signup(req: Request, res: Response): Promise<void> {
       user: {
         id: newUser._id,
         name: newUser.name,
-        email: newUser.email
+        email: newUser.email,
+        organizationId: newUser.organizationId || null
       },
       token,
       savedHospitals: [],
@@ -139,7 +145,8 @@ export async function login(req: Request, res: Response): Promise<void> {
       user: {
         id: user._id,
         name: user.name,
-        email: user.email
+        email: user.email,
+        organizationId: user.organizationId || null
       },
       token,
       savedHospitals: user.savedHospitals || [],
@@ -170,7 +177,8 @@ export async function getProfile(req: Request, res: Response): Promise<void> {
       user: {
         id: user._id,
         name: user.name,
-        email: user.email
+        email: user.email,
+        organizationId: user.organizationId || null
       },
       savedHospitals: user.savedHospitals || [],
       policies

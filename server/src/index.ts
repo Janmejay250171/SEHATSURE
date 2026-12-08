@@ -13,6 +13,8 @@ import authRoutes from './routes/authRoutes.js';
 import claimRoutes from './routes/claimRoutes.js';
 import assistantRoutes from './routes/assistantRoutes.js';
 import documentRoutes from './routes/documentRoutes.js';
+import pilotRoutes from './routes/pilotRoutes.js';
+import { enforceOrgIsolation } from './middleware/orgContext.js';
 import { hospitalService } from './services/hospitalService.js';
 import { Policy } from './models/Policy.js';
 import { DEMO_POLICIES } from './utils/demoData.js';
@@ -88,14 +90,20 @@ app.use('/api/journey', journeyRoutes);
 // Authentication & Profile Routes
 app.use('/api/auth', authRoutes);
 
+// Central Org-Level Isolation & Access Audit Middleware (NOT route-by-route)
+app.use('/api/claims/bundles', enforceOrgIsolation({ isPilotRoute: true }));
+
 // Feature FIN-01: Claim Adjudication, Bill Ingestion & Reassessment Routes
 app.use('/api/claims', claimRoutes);
+
+// Pilot Privacy Gate, Access Logs & Guaranteed Org Purge Routes
+app.use('/api/pilot', enforceOrgIsolation({ isPilotRoute: true }), pilotRoutes);
 
 // Global Voice & Text Assistant: Ask SehatSure
 app.use('/api/assistant', assistantRoutes);
 
-// Priority 5: Durable Original Document Storage & Historical Analysis Retrieval
-app.use('/api/documents', documentRoutes);
+// Priority 5: Durable Original Document Storage & Historical Analysis Retrieval (Org-Isolated)
+app.use('/api/documents', enforceOrgIsolation({ isPilotRoute: false }), documentRoutes);
 
 // 404 handler for unknown API routes
 app.use('/api/*', (_req, res) => {

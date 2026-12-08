@@ -95,6 +95,7 @@ export interface DeductionReconciliationSummary {
 
 export interface ClaimBundleRecord {
   bundleId: string;
+  organizationId: string;
   batchId?: string | null;
   ownerUserId?: string | null;
   hospitalName: string;
@@ -120,6 +121,7 @@ export interface ClaimBundleRecord {
 
 export interface BatchAuditJobRecord {
   batchId: string;
+  organizationId: string;
   ownerUserId?: string | null;
   hospitalName: string;
   status: BatchJobStatus;

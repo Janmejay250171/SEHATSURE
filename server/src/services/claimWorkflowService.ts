@@ -40,6 +40,8 @@ import { billExtractionService } from './billExtractionService.js';
 import { ClaimAssessment } from '../models/Claim.js';
 import { PolicyVersion } from '../models/PolicyVersion.js';
 import { Policy } from '../models/Policy.js';
+import { getOrgContext } from '../middleware/orgContext.js';
+import { maskPiiInObject } from './piiMaskingService.js';
 
 interface ClaimStateWithHistory extends ClaimAssessmentState {
   userId?: string | null;
@@ -165,8 +167,10 @@ export class ClaimWorkflowService {
     const adjudicationResult = claimAdjudicationService.adjudicateClaim(adjudicationRequest);
 
     // 4. Construct Final Claim Assessment State
-    const claimState: ClaimStateWithHistory = {
+    const organizationId = request.organizationId || getOrgContext()?.organizationId || null;
+    const rawClaimState: ClaimStateWithHistory = {
       claimId,
+      organizationId,
       policyFamilyId,
       selectedPolicyVersionId: policyVersionRecord?.versionId || null,
       applicableAmendmentIds: applicability.applicableAmendments.map(a => a.versionId),
@@ -184,6 +188,10 @@ export class ClaimWorkflowService {
       latestAssessment: adjudicationResult,
       verifiedItemEvidence
     } as any;
+
+    const claimState = organizationId
+      ? (maskPiiInObject(rawClaimState, { organizationId }) as ClaimStateWithHistory)
+      : rawClaimState;
 
     await this.persistClaim(claimState);
 
@@ -970,6 +978,37 @@ export class ClaimWorkflowService {
     const prior = claim.history.length > 1 ? claim.history[claim.history.length - 2] : claim.history[0] || claim.latestAssessment;
     const current = claim.latestAssessment;
     return this.compareAssessments(claim, prior, current) as AssessmentComparisonResult;
+  }
+
+  public async purgeForOrg(organizationId: string, linkedClaimIds: string[] = []): Promise<number> {
+    const idSet = new Set(linkedClaimIds);
+    let memDeleted = 0;
+
+    for (const [cid, state] of Array.from(this.memoryClaims.entries())) {
+      if (state.organizationId === organizationId || idSet.has(cid)) {
+        idSet.add(cid);
+        this.memoryClaims.delete(cid);
+        memDeleted += 1;
+      }
+    }
+
+    for (const [reqId, cached] of Array.from(this.idempotencyCache.entries())) {
+      if (cached.organizationId === organizationId || idSet.has(cached.claimId)) {
+        this.idempotencyCache.delete(reqId);
+      }
+    }
+
+    let dbDeleted = 0;
+    if (mongoose.connection.readyState === 1) {
+      const orFilters: any[] = [{ organizationId }];
+      if (idSet.size > 0) {
+        orFilters.push({ claimId: { $in: Array.from(idSet) } });
+      }
+      const res = await ClaimAssessment.deleteMany({ $or: orFilters });
+      dbDeleted = res.deletedCount || 0;
+    }
+
+    return Math.max(memDeleted, dbDeleted);
   }
 }
 

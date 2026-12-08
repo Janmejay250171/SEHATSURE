@@ -17,6 +17,7 @@ export interface UserDocument extends Omit<Document, '_id'> {
   _id: string;
   name: string;
   email: string;
+  organizationId?: string | null;
   passwordHash: string;
   salt: string;
   token?: string;
@@ -46,6 +47,7 @@ const UserSchema = new Schema<UserDocument>(
   {
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    organizationId: { type: String, default: null, index: true },
     passwordHash: { type: String, required: true },
     salt: { type: String, required: true },
     token: { type: String, default: null, index: true },

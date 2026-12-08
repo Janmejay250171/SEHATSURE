@@ -123,8 +123,8 @@ export async function updateBundleStatus(req: Request, res: Response): Promise<v
     const updated = await batchAuditService.transitionStatus(String(req.params.bundleId || ''), status, note);
     res.status(200).json({ status: 'success', data: updated });
   } catch (err: any) {
-    const code = err.message?.includes('not found') ? 404 : 400;
-    res.status(code).json({ error: { code: 'BUNDLE_STATUS_FAILED', message: err.message } });
+    const code = err.statusCode || (err.message?.includes('not found') ? 404 : 400);
+    res.status(code).json({ error: { code: err.code || 'BUNDLE_STATUS_FAILED', message: err.message } });
   }
 }
 
@@ -134,8 +134,8 @@ export async function auditBundle(req: Request, res: Response): Promise<void> {
     const updated = await batchAuditService.auditBundle(bundleId, req.body?.bill);
     res.status(200).json({ status: 'success', data: updated });
   } catch (err: any) {
-    const code = err.message?.includes('not found') ? 404 : 400;
-    res.status(code).json({ error: { code: 'BUNDLE_AUDIT_FAILED', message: err.message } });
+    const code = err.statusCode || (err.message?.includes('not found') ? 404 : 400);
+    res.status(code).json({ error: { code: err.code || 'BUNDLE_AUDIT_FAILED', message: err.message } });
   }
 }
 
@@ -162,8 +162,8 @@ export async function reconcileBundleDeductions(req: Request, res: Response): Pr
     );
     res.status(200).json({ status: 'success', data: updated });
   } catch (err: any) {
-    const code = err.message?.includes('not found') ? 404 : 400;
-    res.status(code).json({ error: { code: 'DEDUCTION_RECONCILE_FAILED', message: err.message } });
+    const code = err.statusCode || (err.message?.includes('not found') ? 404 : 400);
+    res.status(code).json({ error: { code: err.code || 'DEDUCTION_RECONCILE_FAILED', message: err.message } });
   }
 }
 
@@ -250,6 +250,7 @@ export async function exportBundlesCsv(req: Request, res: Response): Promise<voi
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.status(200).send(csv);
   } catch (err: any) {
-    res.status(500).json({ error: { code: 'CSV_EXPORT_FAILED', message: err.message } });
+    const code = err.statusCode || (err.message?.includes('not found') ? 404 : 500);
+    res.status(code).json({ error: { code: err.code || 'CSV_EXPORT_FAILED', message: err.message } });
   }
 }

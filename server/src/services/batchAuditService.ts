@@ -18,6 +18,13 @@ import {
   matchPredictedVsActualDeductions,
   normalizeDeductionReason
 } from './deductionTaxonomyService.js';
+import {
+  assertSameOrgOr404,
+  getCurrentOrgId,
+  getOrgContext,
+  runWithOrgContext
+} from '../middleware/orgContext.js';
+import { maskPiiInObject, sanitizeLogMessage } from './piiMaskingService.js';
 
 export interface CreateBundleInput {
   hospitalName: string;
@@ -38,6 +45,7 @@ export interface CreateBundleInput {
   actualApprovedRupees?: number;
   actualDeductions?: ActualDeductionLine[];
   ownerUserId?: string | null;
+  organizationId?: string | null;
   batchId?: string | null;
 }
 
@@ -73,37 +81,40 @@ export class BatchAuditService {
   >();
 
   private async persistBundle(bundle: ClaimBundleRecord): Promise<void> {
-    this.memoryBundles.set(bundle.bundleId, bundle);
+    const maskedBundle = maskPiiInObject(bundle, { organizationId: bundle.organizationId });
+    this.memoryBundles.set(maskedBundle.bundleId, maskedBundle);
     if (mongoose.connection.readyState === 1) {
       try {
         await ClaimBundle.findOneAndUpdate(
-          { _id: bundle.bundleId },
-          { ...bundle, _id: bundle.bundleId },
+          { _id: maskedBundle.bundleId },
+          { ...maskedBundle, _id: maskedBundle.bundleId },
           { upsert: true }
         );
       } catch (err: any) {
-        console.warn('[BatchAuditService] Bundle Mongo save notice:', err?.message);
+        console.warn('[BatchAuditService] Bundle Mongo save notice:', sanitizeLogMessage(err?.message || '', maskedBundle.organizationId));
       }
     }
   }
 
   private async persistJob(job: BatchAuditJobRecord): Promise<void> {
-    this.memoryJobs.set(job.batchId, job);
+    const maskedJob = maskPiiInObject(job, { organizationId: job.organizationId });
+    this.memoryJobs.set(maskedJob.batchId, maskedJob);
     if (mongoose.connection.readyState === 1) {
       try {
         await BatchAuditJob.findOneAndUpdate(
-          { _id: job.batchId },
-          { ...job, _id: job.batchId },
+          { _id: maskedJob.batchId },
+          { ...maskedJob, _id: maskedJob.batchId },
           { upsert: true }
         );
       } catch (err: any) {
-        console.warn('[BatchAuditService] Batch job Mongo save notice:', err?.message);
+        console.warn('[BatchAuditService] Batch job Mongo save notice:', sanitizeLogMessage(err?.message || '', maskedJob.organizationId));
       }
     }
   }
 
   public async createBundle(input: CreateBundleInput): Promise<ClaimBundleRecord> {
     const now = new Date().toISOString();
+    const organizationId = getCurrentOrgId(input.organizationId);
     const bundleId = `bnd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
     const documents: BundleDocumentsMap = {
@@ -135,6 +146,7 @@ export class BatchAuditService {
 
     const bundle: ClaimBundleRecord = {
       bundleId,
+      organizationId,
       batchId: input.batchId || null,
       ownerUserId: input.ownerUserId || null,
       hospitalName: input.hospitalName || 'Hospital Provider',
@@ -160,7 +172,7 @@ export class BatchAuditService {
 
     if (input.bill || input.billFileBuffer || input.actualApprovedRupees !== undefined) {
       this.stagedBillPayloads.set(bundleId, {
-        bill: input.bill,
+        bill: input.bill ? maskPiiInObject(input.bill, { organizationId }) : undefined,
         billFileBuffer: input.billFileBuffer,
         billFilename: input.billFilename,
         billMimeType: input.billMimeType,
@@ -169,15 +181,17 @@ export class BatchAuditService {
     }
 
     await this.persistBundle(bundle);
-    return bundle;
+    return this.memoryBundles.get(bundleId)!;
   }
 
-  public async getBundle(bundleId: string): Promise<ClaimBundleRecord | null> {
+  public async getBundle(bundleId: string, organizationId?: string | null): Promise<ClaimBundleRecord | null> {
+    const targetOrg = getCurrentOrgId(organizationId);
     if (this.memoryBundles.has(bundleId)) {
-      return this.memoryBundles.get(bundleId)!;
+      const mem = this.memoryBundles.get(bundleId)!;
+      return mem.organizationId === targetOrg ? mem : null;
     }
     if (mongoose.connection.readyState === 1) {
-      const doc = await ClaimBundle.findOne({ bundleId }).lean();
+      const doc = await ClaimBundle.findOne({ bundleId, organizationId: targetOrg }).lean();
       if (doc) {
         this.memoryBundles.set(bundleId, doc as any);
         return doc as any;
@@ -186,13 +200,20 @@ export class BatchAuditService {
     return null;
   }
 
-  public async listBundles(filters?: { batchId?: string; status?: ClaimBundleStatus }): Promise<ClaimBundleRecord[]> {
+  public async listBundles(filters?: {
+    batchId?: string;
+    status?: ClaimBundleStatus;
+    organizationId?: string | null;
+  }): Promise<ClaimBundleRecord[]> {
+    const targetOrg = getCurrentOrgId(filters?.organizationId);
     const map = new Map<string, ClaimBundleRecord>();
     for (const [id, b] of this.memoryBundles.entries()) {
-      map.set(id, b);
+      if ((b.organizationId || 'org_default_public') === targetOrg) {
+        map.set(id, b);
+      }
     }
     if (mongoose.connection.readyState === 1) {
-      const q: any = {};
+      const q: any = { organizationId: targetOrg };
       if (filters?.batchId) q.batchId = filters.batchId;
       if (filters?.status) q.status = filters.status;
       const docs = await ClaimBundle.find(q).sort({ createdAt: -1 }).limit(500).lean();
@@ -202,7 +223,9 @@ export class BatchAuditService {
         }
       }
     }
-    let list = Array.from(map.values());
+    let list = Array.from(map.values()).filter(
+      (b) => (b.organizationId || 'org_default_public') === targetOrg
+    );
     if (filters?.batchId) list = list.filter((b) => b.batchId === filters.batchId);
     if (filters?.status) list = list.filter((b) => b.status === filters.status);
     return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -211,12 +234,10 @@ export class BatchAuditService {
   public async transitionStatus(
     bundleId: string,
     targetStatus: ClaimBundleStatus,
-    note?: string
+    note?: string,
+    organizationId?: string | null
   ): Promise<ClaimBundleRecord> {
-    const bundle = await this.getBundle(bundleId);
-    if (!bundle) {
-      throw new Error(`Claim bundle '${bundleId}' not found.`);
-    }
+    const bundle = assertSameOrgOr404(await this.getBundle(bundleId, organizationId), 'Claim bundle', organizationId);
     const allowed = VALID_TRANSITIONS[bundle.status] || [];
     if (!allowed.includes(targetStatus)) {
       throw new Error(`Invalid status transition from '${bundle.status}' to '${targetStatus}'.`);
@@ -224,7 +245,11 @@ export class BatchAuditService {
     const now = new Date().toISOString();
     bundle.status = targetStatus;
     bundle.updatedAt = now;
-    bundle.statusHistory.push({ status: targetStatus, timestamp: now, note: note || null });
+    bundle.statusHistory.push({
+      status: targetStatus,
+      timestamp: now,
+      note: note ? sanitizeLogMessage(note, bundle.organizationId) : null
+    });
     await this.persistBundle(bundle);
     return bundle;
   }
@@ -232,11 +257,12 @@ export class BatchAuditService {
   /**
    * Executes extraction + deterministic adjudication (+ deduction matching if actual deductions exist) for one bundle.
    */
-  public async auditBundle(bundleId: string, inlineBill?: Partial<BillDocument>): Promise<ClaimBundleRecord> {
-    const bundle = await this.getBundle(bundleId);
-    if (!bundle) {
-      throw new Error(`Claim bundle '${bundleId}' not found.`);
-    }
+  public async auditBundle(
+    bundleId: string,
+    inlineBill?: Partial<BillDocument>,
+    organizationId?: string | null
+  ): Promise<ClaimBundleRecord> {
+    const bundle = assertSameOrgOr404(await this.getBundle(bundleId, organizationId), 'Claim bundle', organizationId);
 
     const staged = this.stagedBillPayloads.get(bundleId);
     let billDoc: BillDocument | null = null;
@@ -269,6 +295,7 @@ export class BatchAuditService {
           mimeType: staged.billMimeType || 'application/pdf',
           category: isImage ? 'bill_image' : 'bill',
           userId: bundle.ownerUserId || 'anonymous',
+          organizationId: bundle.organizationId,
           relatedEntityId: bundle.bundleId,
           analysisSnapshot: extracted,
           modelVersion: '1.0.0'
@@ -314,6 +341,7 @@ export class BatchAuditService {
     const treatmentDate = bundle.treatmentDate || billDoc.billDate || new Date().toISOString().substring(0, 10);
     const claimState = await claimWorkflowService.createClaimAssessment(
       {
+        organizationId: bundle.organizationId,
         policyFamilyId: bundle.policyFamilyId || 'syn_fam_health_01',
         policyId: bundle.policyId || null,
         treatmentDate,
@@ -349,12 +377,10 @@ export class BatchAuditService {
   public async reconcileActualDeductions(
     bundleId: string,
     actualLines: ActualDeductionLine[],
-    actualApprovedRupees?: number
+    actualApprovedRupees?: number,
+    organizationId?: string | null
   ): Promise<ClaimBundleRecord> {
-    const bundle = await this.getBundle(bundleId);
-    if (!bundle) {
-      throw new Error(`Claim bundle '${bundleId}' not found.`);
-    }
+    const bundle = assertSameOrgOr404(await this.getBundle(bundleId, organizationId), 'Claim bundle', organizationId);
     if (!bundle.claimId) {
       throw new Error(`Bundle '${bundleId}' must be audited before reconciling deductions.`);
     }
@@ -412,15 +438,18 @@ export class BatchAuditService {
   public async enqueueBatchAudit(
     hospitalName: string,
     bundlesInput: CreateBundleInput[],
-    ownerUserId?: string | null
+    ownerUserId?: string | null,
+    explicitOrganizationId?: string | null
   ): Promise<BatchAuditJobRecord> {
     const now = new Date().toISOString();
+    const organizationId = getCurrentOrgId(explicitOrganizationId);
     const batchId = `batch_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const bundleIds: string[] = [];
 
     for (const item of bundlesInput) {
       const created = await this.createBundle({
         ...item,
+        organizationId,
         hospitalName: item.hospitalName || hospitalName,
         ownerUserId: ownerUserId || item.ownerUserId || null,
         batchId
@@ -430,6 +459,7 @@ export class BatchAuditService {
 
     const job: BatchAuditJobRecord = {
       batchId,
+      organizationId,
       ownerUserId: ownerUserId || null,
       hospitalName,
       status: 'QUEUED',
@@ -447,21 +477,30 @@ export class BatchAuditService {
 
     await this.persistJob(job);
 
-    // Process asynchronously via microtask/event-loop queue
+    const activeCtx = getOrgContext() || {
+      organizationId,
+      actorUserId: ownerUserId || null,
+      isPilotRoute: true
+    };
+
+    // Process asynchronously via microtask/event-loop queue while preserving org context
     setImmediate(() => {
-      this.processBatchJob(batchId).catch((err) => {
-        console.error(`[BatchAuditService] Unhandled batch error (${batchId}):`, err);
-      });
+      runWithOrgContext(activeCtx, () =>
+        this.processBatchJob(batchId, organizationId).catch((err) => {
+          console.error(
+            `[BatchAuditService] Unhandled batch error (${batchId}):`,
+            sanitizeLogMessage(err?.message || String(err), organizationId)
+          );
+        })
+      );
     });
 
     return job;
   }
 
-  public async processBatchJob(batchId: string): Promise<BatchAuditJobRecord> {
-    const job = await this.getBatchJob(batchId);
-    if (!job) {
-      throw new Error(`Batch job '${batchId}' not found.`);
-    }
+  public async processBatchJob(batchId: string, organizationId?: string | null): Promise<BatchAuditJobRecord> {
+    const targetOrg = getCurrentOrgId(organizationId);
+    const job = assertSameOrgOr404(await this.getBatchJob(batchId, targetOrg), 'Batch audit job', targetOrg);
 
     job.status = 'PROCESSING';
     job.startedAt = new Date().toISOString();
@@ -470,16 +509,16 @@ export class BatchAuditService {
 
     for (const bId of job.bundleIds) {
       try {
-        await this.auditBundle(bId);
+        await this.auditBundle(bId, undefined, targetOrg);
         job.succeededBundles += 1;
       } catch (err: any) {
-        const msg = err?.message || 'Audit processing failed';
+        const msg = sanitizeLogMessage(err?.message || 'Audit processing failed', targetOrg);
         job.failedBundles += 1;
         job.errors.push({ bundleId: bId, message: msg });
-        const bundle = await this.getBundle(bId);
+        const bundle = await this.getBundle(bId, targetOrg);
         if (bundle && bundle.status !== 'FAILED') {
           bundle.errorMessage = msg;
-          await this.transitionStatus(bId, 'FAILED', msg).catch(() => {});
+          await this.transitionStatus(bId, 'FAILED', msg, targetOrg).catch(() => {});
         }
       } finally {
         job.processedBundles += 1;
@@ -502,12 +541,14 @@ export class BatchAuditService {
     return job;
   }
 
-  public async getBatchJob(batchId: string): Promise<BatchAuditJobRecord | null> {
+  public async getBatchJob(batchId: string, organizationId?: string | null): Promise<BatchAuditJobRecord | null> {
+    const targetOrg = getCurrentOrgId(organizationId);
     if (this.memoryJobs.has(batchId)) {
-      return this.memoryJobs.get(batchId)!;
+      const mem = this.memoryJobs.get(batchId)!;
+      return (mem.organizationId || 'org_default_public') === targetOrg ? mem : null;
     }
     if (mongoose.connection.readyState === 1) {
-      const doc = await BatchAuditJob.findOne({ batchId }).lean();
+      const doc = await BatchAuditJob.findOne({ batchId, organizationId: targetOrg }).lean();
       if (doc) {
         this.memoryJobs.set(batchId, doc as any);
         return doc as any;
@@ -519,8 +560,15 @@ export class BatchAuditService {
   /**
    * Generates an Excel-ready UTF-8 BOM CSV export of claim bundles, predicted vs actual payouts, and deduction codes.
    */
-  public async exportBundlesCsv(batchId?: string): Promise<string> {
-    const bundles = await this.listBundles(batchId ? { batchId } : undefined);
+  public async exportBundlesCsv(batchId?: string, organizationId?: string | null): Promise<string> {
+    const targetOrg = getCurrentOrgId(organizationId);
+    if (batchId) {
+      assertSameOrgOr404(await this.getBatchJob(batchId, targetOrg), 'Batch audit job', targetOrg);
+    }
+    const bundles = await this.listBundles({
+      ...(batchId ? { batchId } : {}),
+      organizationId: targetOrg
+    });
     const headers = [
       'Bundle ID',
       'Batch ID',
@@ -592,6 +640,63 @@ export class BatchAuditService {
     }
 
     return '\uFEFF' + rows.join('\r\n');
+  }
+
+  /**
+   * Purges all ClaimBundle, BatchAuditJob, and staged bill queue payloads belonging to an organization.
+   */
+  public async purgeForOrg(organizationId: string): Promise<{
+    deletedBundles: number;
+    deletedBatchJobs: number;
+    clearedStagedPayloads: number;
+    linkedClaimIds: string[];
+  }> {
+    const linkedClaimIds: string[] = [];
+    let memBundlesDeleted = 0;
+    for (const [bId, bundle] of Array.from(this.memoryBundles.entries())) {
+      if ((bundle.organizationId || 'org_default_public') === organizationId) {
+        if (bundle.claimId) linkedClaimIds.push(bundle.claimId);
+        this.memoryBundles.delete(bId);
+        if (this.stagedBillPayloads.has(bId)) {
+          this.stagedBillPayloads.delete(bId);
+        }
+        memBundlesDeleted += 1;
+      }
+    }
+
+    let memJobsDeleted = 0;
+    for (const [jobId, job] of Array.from(this.memoryJobs.entries())) {
+      if ((job.organizationId || 'org_default_public') === organizationId) {
+        for (const bId of job.bundleIds || []) {
+          this.stagedBillPayloads.delete(bId);
+        }
+        this.memoryJobs.delete(jobId);
+        memJobsDeleted += 1;
+      }
+    }
+
+    let dbBundlesDeleted = 0;
+    let dbJobsDeleted = 0;
+    if (mongoose.connection.readyState === 1) {
+      const dbBundles = await ClaimBundle.find({ organizationId }, { claimId: 1, bundleId: 1 }).lean();
+      for (const d of dbBundles) {
+        if (d.claimId && !linkedClaimIds.includes(d.claimId)) {
+          linkedClaimIds.push(d.claimId);
+        }
+        this.stagedBillPayloads.delete(d.bundleId);
+      }
+      const bRes = await ClaimBundle.deleteMany({ organizationId });
+      const jRes = await BatchAuditJob.deleteMany({ organizationId });
+      dbBundlesDeleted = bRes.deletedCount || 0;
+      dbJobsDeleted = jRes.deletedCount || 0;
+    }
+
+    return {
+      deletedBundles: Math.max(memBundlesDeleted, dbBundlesDeleted),
+      deletedBatchJobs: Math.max(memJobsDeleted, dbJobsDeleted),
+      clearedStagedPayloads: this.stagedBillPayloads.size === 0 ? memBundlesDeleted : 0,
+      linkedClaimIds
+    };
   }
 }
 

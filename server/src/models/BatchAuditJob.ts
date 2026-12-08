@@ -9,6 +9,7 @@ const BatchAuditJobSchema = new Schema<BatchAuditJobModelType>(
   {
     _id: { type: String, required: true },
     batchId: { type: String, required: true, unique: true, index: true },
+    organizationId: { type: String, required: true, default: 'org_default_public', index: true },
     ownerUserId: { type: String, default: null, index: true },
     hospitalName: { type: String, required: true },
     status: {

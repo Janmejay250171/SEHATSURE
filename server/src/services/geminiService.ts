@@ -3,6 +3,9 @@ import { config } from '../config/env.js';
 import { cleanRawJsonText, normalizeExtractionPayload } from './normalizerService.js';
 import { ExtractedPolicyZod } from '../schemas/policySchema.js';
 import { extractTextFromPdf } from './pdfService.js';
+import { assertAiAllowed, preparePromptForAi, AiPrivacyGateError } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
+import { maskPiiInObject, sanitizeLogMessage } from './piiMaskingService.js';
 
 export const EXTRACTION_PROMPT = `You extract structured terms from Indian health insurance policy documents.
 
@@ -144,20 +147,38 @@ export class GeminiService {
       };
     }
 
+    const orgId = getOrgContext()?.organizationId || null;
+    const isPilot = isCurrentContextPilot();
+    try {
+      assertAiAllowed({ organizationId: orgId, isPilot, operation: 'policy_extraction' });
+    } catch (gateErr: any) {
+      if (gateErr instanceof AiPrivacyGateError) {
+        return {
+          data: normalizeExtractionPayload({}),
+          isPartialFallback: true,
+          validationError: gateErr.message
+        };
+      }
+      throw gateErr;
+    }
+
     let extractedText = '';
     try {
       extractedText = await extractTextFromPdf(pdfBuffer);
     } catch (e: any) {
-      console.warn('[GeminiService] pdf-parse extraction notice:', e.message);
+      console.warn('[GeminiService] pdf-parse extraction notice:', sanitizeLogMessage(e?.message || '', orgId));
     }
 
     const hasText = Boolean(extractedText && extractedText.trim().length > 50);
+    const maskedText = hasText
+      ? preparePromptForAi(extractedText.trim(), { organizationId: orgId, isPilot, operation: 'policy_extraction_text' })
+      : '';
     const base64Pdf = !hasText ? pdfBuffer.toString('base64') : '';
 
     const runCall = async (modelName: string, promptText: string): Promise<string> => {
       const model = this.getModel(modelName);
       const parts = hasText
-        ? [{ text: `Document content:\n${extractedText.trim()}\n\n${promptText}` }]
+        ? [{ text: `Document content:\n${maskedText}\n\n${promptText}` }]
         : [{ inlineData: { mimeType: 'application/pdf', data: base64Pdf } }, { text: promptText }];
 
       let lastError: any = null;
@@ -210,10 +231,10 @@ export class GeminiService {
     }
 
     if (parsed) {
-      const normalized = normalizeExtractionPayload(parsed);
+      const normalized = maskPiiInObject(normalizeExtractionPayload(parsed), { organizationId: orgId });
       const valResult = ExtractedPolicyZod.safeParse(normalized);
       if (valResult.success) {
-        return { data: valResult.data };
+        return { data: maskPiiInObject(valResult.data, { organizationId: orgId }) };
       }
 
       console.warn('[GeminiService] Initial extraction validation failed. Retrying once with error feedback...');
@@ -335,7 +356,12 @@ INSTRUCTIONS:
   "recommendation": "..."
 }`;
 
-      const res = await model.generateContent(prompt);
+      const safePrompt = preparePromptForAi(prompt, {
+        organizationId: getOrgContext()?.organizationId,
+        isPilot: isCurrentContextPilot(),
+        operation: 'nearest_hospitals_guidance'
+      });
+      const res = await model.generateContent(safePrompt);
       const text = res.response.text();
       const parsed = JSON.parse(cleanRawJsonText(text));
       return {

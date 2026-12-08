@@ -7,6 +7,7 @@ export type RetentionStatus = 'active' | 'deleted';
 export interface ISavedDocument extends Omit<Document, '_id'> {
   _id: string; // doc_...
   documentId: string;
+  organizationId: string;
   userId: string;
   originalFilename: string;
   mimeType: string;
@@ -29,6 +30,7 @@ const SavedDocumentSchema = new Schema<ISavedDocument>(
   {
     _id: { type: String, required: true },
     documentId: { type: String, required: true, unique: true, index: true },
+    organizationId: { type: String, required: true, default: 'org_default_public', index: true },
     userId: { type: String, required: true, index: true },
     originalFilename: { type: String, required: true },
     mimeType: { type: String, required: true },

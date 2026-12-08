@@ -4,6 +4,7 @@ import { PolicyDocument } from '../types/policy.js';
 export interface PolicyModelType extends Omit<PolicyDocument, '_id'> {
   _id: string;
   ownerUserId?: string | null;
+  organizationId?: string | null;
 }
 
 const RoomOrIcuLimitSchema = new Schema(
@@ -44,6 +45,7 @@ const PolicySchema = new Schema<PolicyModelType>(
   {
     _id: { type: String, required: true },
     ownerUserId: { type: String, default: null, index: true },
+    organizationId: { type: String, default: null, index: true },
     confirmedByUser: { type: Boolean, default: false },
 
     insurer: { type: String, default: null },

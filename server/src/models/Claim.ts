@@ -214,6 +214,7 @@ const ClaimAssessmentSchema = new Schema<ClaimAssessmentModelType>(
   {
     _id: { type: String, required: true }, // claimId
     claimId: { type: String, required: true, unique: true },
+    organizationId: { type: String, default: null, index: true },
     policyFamilyId: { type: String, required: true, index: true },
     selectedPolicyVersionId: { type: String, default: null, index: true },
     applicableAmendmentIds: { type: [String], default: [] },

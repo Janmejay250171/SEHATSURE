@@ -6,6 +6,8 @@ import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import { SavedDocument, ISavedDocument, DocumentCategory, AnalysisStatus } from '../models/SavedDocument.js';
+import { DEFAULT_PUBLIC_ORG_ID, getCurrentOrgId } from '../middleware/orgContext.js';
+import { maskPiiInObject, sanitizeLogMessage } from './piiMaskingService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +20,7 @@ export interface SaveDocumentInput {
   originalFilename: string;
   mimeType: string;
   category: DocumentCategory;
+  organizationId?: string | null;
   userId?: string;
   relatedEntityId?: string;
   analysisSnapshot?: any;
@@ -114,6 +117,10 @@ export class DocumentStorageService {
       analysisSnapshot,
       modelVersion = '1.0.0'
     } = input;
+    const organizationId = getCurrentOrgId(input.organizationId);
+    const maskedSnapshot = analysisSnapshot
+      ? maskPiiInObject(analysisSnapshot, { organizationId })
+      : null;
 
     if (!fileBuffer || fileBuffer.length === 0) {
       throw new Error('Cannot store empty file buffer.');
@@ -135,6 +142,7 @@ export class DocumentStorageService {
     // Persist durable bytes to MongoDB GridFS (survives ephemeral container restarts on Render)
     const gridFsFileId = await this.uploadBufferToGridFs(fileBuffer, diskFilename, {
       documentId,
+      organizationId,
       contentHashSha256,
       category,
       userId
@@ -143,6 +151,7 @@ export class DocumentStorageService {
     const metadataPayload = {
       _id: documentId,
       documentId,
+      organizationId,
       userId,
       originalFilename,
       mimeType,
@@ -152,9 +161,9 @@ export class DocumentStorageService {
       gridFsFileId,
       contentHashSha256,
       category,
-      analysisStatus: (analysisSnapshot ? 'processed' : 'pending') as AnalysisStatus,
+      analysisStatus: (maskedSnapshot ? 'processed' : 'pending') as AnalysisStatus,
       relatedEntityId: relatedEntityId || null,
-      analysisSnapshot: analysisSnapshot || null,
+      analysisSnapshot: maskedSnapshot,
       modelVersion,
       retentionStatus: 'active' as const
     };
@@ -175,12 +184,14 @@ export class DocumentStorageService {
   public async attachAnalysisSnapshot(
     documentId: string,
     snapshot: any,
-    relatedEntityId?: string
+    relatedEntityId?: string,
+    organizationId?: string | null
   ): Promise<ISavedDocument | null> {
+    const targetOrg = getCurrentOrgId(organizationId);
     const doc = await SavedDocument.findOne({ documentId, retentionStatus: 'active' });
-    if (!doc) return null;
+    if (!doc || (doc.organizationId || DEFAULT_PUBLIC_ORG_ID) !== targetOrg) return null;
 
-    doc.analysisSnapshot = snapshot;
+    doc.analysisSnapshot = maskPiiInObject(snapshot, { organizationId: targetOrg });
     doc.analysisStatus = 'processed';
     if (relatedEntityId) doc.relatedEntityId = relatedEntityId;
     await doc.save();
@@ -188,18 +199,23 @@ export class DocumentStorageService {
   }
 
   /**
-   * Retrieves document metadata and immutable analysis snapshot with ownership verification.
+   * Retrieves document metadata and immutable analysis snapshot with centralized org + ownership verification.
    */
-  public async getDocumentById(documentId: string, requestingUserId?: string): Promise<ISavedDocument> {
+  public async getDocumentById(
+    documentId: string,
+    requestingUserId?: string,
+    organizationId?: string | null
+  ): Promise<ISavedDocument> {
+    const targetOrg = getCurrentOrgId(organizationId);
     const doc = await SavedDocument.findOne({ documentId });
-    if (!doc || doc.retentionStatus === 'deleted') {
+    if (!doc || doc.retentionStatus === 'deleted' || (doc.organizationId || DEFAULT_PUBLIC_ORG_ID) !== targetOrg) {
       const error: any = new Error(`Document with ID "${documentId}" was not found or has been deleted.`);
       error.statusCode = 404;
       error.code = 'DOCUMENT_NOT_FOUND';
       throw error;
     }
 
-    // Strict ownership validation: If document belongs to an authenticated user, only that user or admin can view
+    // Strict ownership validation inside same organization
     if (
       requestingUserId &&
       requestingUserId !== 'admin' &&
@@ -216,13 +232,23 @@ export class DocumentStorageService {
   }
 
   /**
-   * Lists all active saved documents for a given user.
+   * Lists all active saved documents for a given user inside the active organization.
    */
-  public async listDocuments(userId: string, category?: DocumentCategory): Promise<ISavedDocument[]> {
+  public async listDocuments(
+    userId: string,
+    category?: DocumentCategory,
+    organizationId?: string | null
+  ): Promise<ISavedDocument[]> {
+    const targetOrg = getCurrentOrgId(organizationId);
     const query: any = {
-      userId,
+      organizationId: targetOrg,
       retentionStatus: 'active'
     };
+    if (userId && userId !== 'anonymous') {
+      query.userId = userId;
+    } else if (targetOrg === DEFAULT_PUBLIC_ORG_ID) {
+      query.userId = userId || 'anonymous';
+    }
     if (category) {
       query.category = category;
     }
@@ -231,13 +257,14 @@ export class DocumentStorageService {
   }
 
   /**
-   * Opens a readable file stream for the original stored bytes with ownership verification.
+   * Opens a readable file stream for the original stored bytes with org + ownership verification.
    */
   public async getDocumentStream(
     documentId: string,
-    requestingUserId?: string
+    requestingUserId?: string,
+    organizationId?: string | null
   ): Promise<{ stream: NodeJS.ReadableStream; document: ISavedDocument; absolutePath: string }> {
-    const doc = await this.getDocumentById(documentId, requestingUserId);
+    const doc = await this.getDocumentById(documentId, requestingUserId, organizationId);
 
     const absolutePath = path.resolve(__dirname, '../../', doc.storagePath);
     if (fs.existsSync(absolutePath)) {
@@ -266,10 +293,14 @@ export class DocumentStorageService {
   /**
    * Verifies disk or GridFS file cryptographic integrity against the stored SHA-256 hash.
    */
-  public async verifyIntegrity(documentId: string): Promise<DocumentVerificationResult> {
+  public async verifyIntegrity(documentId: string, organizationId?: string | null): Promise<DocumentVerificationResult> {
+    const targetOrg = getCurrentOrgId(organizationId);
     const doc = await SavedDocument.findOne({ documentId });
-    if (!doc) {
-      throw new Error(`Document "${documentId}" not found for verification.`);
+    if (!doc || (doc.organizationId || DEFAULT_PUBLIC_ORG_ID) !== targetOrg) {
+      const error: any = new Error(`Document "${documentId}" not found for verification.`);
+      error.statusCode = 404;
+      error.code = 'DOCUMENT_NOT_FOUND';
+      throw error;
     }
 
     const absolutePath = path.resolve(__dirname, '../../', doc.storagePath);
@@ -305,8 +336,12 @@ export class DocumentStorageService {
   /**
    * Deletes a document record and marks retention status as deleted.
    */
-  public async deleteDocument(documentId: string, requestingUserId?: string): Promise<boolean> {
-    const doc = await this.getDocumentById(documentId, requestingUserId);
+  public async deleteDocument(
+    documentId: string,
+    requestingUserId?: string,
+    organizationId?: string | null
+  ): Promise<boolean> {
+    const doc = await this.getDocumentById(documentId, requestingUserId, organizationId);
 
     doc.retentionStatus = 'deleted';
     await doc.save();
@@ -334,6 +369,75 @@ export class DocumentStorageService {
     }
 
     return true;
+  }
+
+  /**
+   * Hard-purges all SavedDocument rows, GridFS files/chunks, and disk files for an organization.
+   */
+  public async purgeForOrg(organizationId: string): Promise<{
+    deletedDocuments: number;
+    deletedGridFsFiles: number;
+    deletedGridFsChunks: number;
+    deletedDiskFiles: number;
+  }> {
+    let deletedDocuments = 0;
+    let deletedGridFsFiles = 0;
+    let deletedGridFsChunks = 0;
+    let deletedDiskFiles = 0;
+
+    if (mongoose.connection.readyState === 1) {
+      const docs = await SavedDocument.find({ organizationId }).lean();
+      const db = mongoose.connection.db;
+      const bucket = this.getGridFsBucket();
+
+      for (const doc of docs) {
+        if (doc.gridFsFileId && bucket) {
+          try {
+            await bucket.delete(new mongoose.Types.ObjectId(doc.gridFsFileId));
+            deletedGridFsFiles += 1;
+          } catch (err: any) {
+            console.warn(
+              `[DocumentStorage] Purge GridFS warning for ${doc.documentId}:`,
+              sanitizeLogMessage(err?.message || '', organizationId)
+            );
+          }
+        }
+        try {
+          const absolutePath = path.resolve(__dirname, '../../', doc.storagePath);
+          if (fs.existsSync(absolutePath)) {
+            fs.unlinkSync(absolutePath);
+            deletedDiskFiles += 1;
+          }
+        } catch {
+          // ignore missing disk file
+        }
+      }
+
+      if (db) {
+        const filesCol = db.collection('documents.files');
+        const chunksCol = db.collection('documents.chunks');
+        const orphanFiles = await filesCol
+          .find({ 'metadata.organizationId': organizationId }, { projection: { _id: 1 } })
+          .toArray();
+        const orphanIds = orphanFiles.map((f) => f._id);
+        if (orphanIds.length > 0) {
+          const chunkDel = await chunksCol.deleteMany({ files_id: { $in: orphanIds } });
+          const fileDel = await filesCol.deleteMany({ _id: { $in: orphanIds } });
+          deletedGridFsChunks += chunkDel.deletedCount || 0;
+          deletedGridFsFiles += fileDel.deletedCount || 0;
+        }
+      }
+
+      const delDocs = await SavedDocument.deleteMany({ organizationId });
+      deletedDocuments = delDocs.deletedCount || 0;
+    }
+
+    return {
+      deletedDocuments,
+      deletedGridFsFiles,
+      deletedGridFsChunks,
+      deletedDiskFiles
+    };
   }
 }
 

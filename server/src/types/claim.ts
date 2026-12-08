@@ -425,6 +425,9 @@ export interface ClaimAssessmentState {
   /** Unique claim identifier (e.g., 'clm_98218_2026') */
   claimId: string;
 
+  /** Organization tenant ID when created within a hospital pilot/org session */
+  organizationId?: string | null;
+
   /** Reference to policy family */
   policyFamilyId: string;
 

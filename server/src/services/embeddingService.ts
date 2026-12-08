@@ -1,4 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { preparePromptForAi } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
 import { config } from '../config/env.js';
 
 export interface EmbeddingResult {
@@ -162,8 +164,14 @@ export class EmbeddingService {
     try {
       const model = this.genAI.getGenerativeModel({ model: this.embeddingModelName });
 
+      const safeText = preparePromptForAi(text, {
+        organizationId: getOrgContext()?.organizationId,
+        isPilot: isCurrentContextPilot(),
+        operation: 'embed_text'
+      });
+
       // Timeout wrapper to protect API latency
-      const embedPromise = model.embedContent(text);
+      const embedPromise = model.embedContent(safeText);
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('Embedding request timed out')), this.remoteTimeoutMs)
       );

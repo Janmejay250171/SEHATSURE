@@ -87,9 +87,10 @@ export async function verifyDocumentIntegrity(req: Request, res: Response): Prom
       data: result
     });
   } catch (err: any) {
-    res.status(500).json({
+    const status = err.statusCode || 500;
+    res.status(status).json({
       error: {
-        code: 'VERIFY_INTEGRITY_FAILED',
+        code: err.code || 'VERIFY_INTEGRITY_FAILED',
         message: err.message || 'Failed to verify document integrity.'
       }
     });

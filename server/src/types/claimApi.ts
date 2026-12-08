@@ -62,6 +62,7 @@ export interface BillUploadResponse {
 
 export const CreateClaimRequestSchema = z.object({
   claimId: z.string().optional(),
+  organizationId: z.string().optional().nullable(),
   policyFamilyId: z.string().min(1, 'Policy family ID is required'),
   policyId: z.string().optional().nullable(),
   treatmentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Treatment date must be in YYYY-MM-DD format'),

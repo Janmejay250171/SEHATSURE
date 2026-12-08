@@ -45,6 +45,7 @@ const ClaimBundleSchema = new Schema<ClaimBundleModelType>(
   {
     _id: { type: String, required: true },
     bundleId: { type: String, required: true, unique: true, index: true },
+    organizationId: { type: String, required: true, default: 'org_default_public', index: true },
     batchId: { type: String, default: null, index: true },
     ownerUserId: { type: String, default: null, index: true },
     hospitalName: { type: String, required: true },

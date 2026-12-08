@@ -14,6 +14,9 @@ import {
 } from '../types/claim.js';
 import { BillUploadResponse } from '../types/claimApi.js';
 import { extractPagesFromPdf, PdfPageContent } from './pdfService.js';
+import { assertAiAllowed, AiPrivacyGateError } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
+import { maskPiiInText, sanitizeLogMessage } from './piiMaskingService.js';
 
 // ============================================================================
 // Category Detection Keywords
@@ -126,14 +129,21 @@ export class BillExtractionService {
       };
     }
 
+    // Mask direct PII in extracted page text while preserving claim/policy numbers before storage or parsing
+    const orgId = getOrgContext()?.organizationId || null;
+    const maskedPages: PdfPageContent[] = pages.map((p) => ({
+      ...p,
+      text: maskPiiInText(p.text, { organizationId: orgId })
+    }));
+
     // Combine page texts and parse tabular lines
-    const fullText = pages.map(p => p.text).join('\n');
+    const fullText = maskedPages.map(p => p.text).join('\n');
     const hospitalName = this.detectHospitalName(fullText);
     const { billDate, admissionDate, dischargeDate } = this.detectDates(fullText);
     const statedGrossPaise = this.detectStatedGrossTotal(fullText);
 
     // Parse itemized lines
-    const lineItems = this.parseLineItemsFromPages(pages, billId);
+    const lineItems = this.parseLineItemsFromPages(maskedPages, billId);
 
     if (lineItems.length === 0) {
       extractionWarnings.push(
@@ -196,6 +206,20 @@ export class BillExtractionService {
       extractionWarnings: [warningMsg],
       isExtractionComplete: false
     });
+
+    const orgId = getOrgContext()?.organizationId || null;
+    try {
+      assertAiAllowed({
+        organizationId: orgId,
+        isPilot: isCurrentContextPilot(),
+        operation: 'bill_vision_ocr'
+      });
+    } catch (gateErr: any) {
+      if (gateErr instanceof AiPrivacyGateError) {
+        return emptyFallback(gateErr.message);
+      }
+      throw gateErr;
+    }
 
     const apiKey = (config.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey || (process.env.NODE_ENV === 'test' && !process.env.TEST_GEMINI_LIVE)) {
@@ -267,7 +291,7 @@ RULES:
       const lineItems: ClaimLineItem[] = rawItems
         .filter((it: any) => it && typeof it.description === 'string' && it.description.trim().length > 0)
         .map((it: any, idx: number) => {
-          const desc = it.description.trim();
+          const desc = maskPiiInText(it.description.trim(), { organizationId: orgId });
           const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
           const totalRupees = Number(it.totalRupees) || (Number(it.unitPriceRupees) || 0) * qty;
           const unitRupees = Number(it.unitPriceRupees) || (qty > 0 ? totalRupees / qty : totalRupees);
@@ -286,7 +310,7 @@ RULES:
               sourceType: 'OCR_PDF_EXTRACTION',
               pageNumber: 1,
               lineNumber: idx + 1,
-              rawExtractedText: `${desc} ${qty} ${unitRupees} ${totalRupees}`,
+              rawExtractedText: maskPiiInText(`${desc} ${qty} ${unitRupees} ${totalRupees}`, { organizationId: orgId }),
               extractedTimestamp: new Date().toISOString(),
               confidenceScore: 0.85
             },
@@ -330,7 +354,7 @@ RULES:
         isExtractionComplete: lineItems.length > 0 && reconciliationDifferencePaise === 0
       };
     } catch (parseErr: any) {
-      console.warn('[BillExtractionService] Vision JSON parse error:', parseErr?.message || parseErr);
+      console.warn('[BillExtractionService] Vision JSON parse error:', sanitizeLogMessage(parseErr?.message || String(parseErr), orgId));
       return emptyFallback(
         'Vision OCR output could not be structured automatically. Please review/enter line items manually.'
       );

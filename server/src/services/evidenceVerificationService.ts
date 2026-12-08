@@ -10,6 +10,8 @@ import { StandardChargeCategory } from '../types/claim.js';
 import { CandidateClauseMatch, MultiChannelRetrievalResult } from '../types/retrieval.js';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { config } from '../config/env.js';
+import { preparePromptForAi } from './aiPrivacyGate.js';
+import { getOrgContext, isCurrentContextPilot } from '../middleware/orgContext.js';
 
 // ============================================================================
 // Keywords & Heuristics for Exception Identification
@@ -501,10 +503,16 @@ INSTRUCTIONS:
    - explanation: string
 2. CRITICAL ANTI-HALLUCINATION RULE: You must cite ONLY Clause IDs listed above. Never invent clause IDs or cite unsupplied evidence.`;
 
+      const safePrompt = preparePromptForAi(prompt, {
+        organizationId: getOrgContext()?.organizationId,
+        isPilot: isCurrentContextPilot(),
+        operation: 'evidence_verification'
+      });
+
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('AI verification call timed out')), 4000)
       );
-      const aiResponse = (await Promise.race([model.generateContent(prompt), timeoutPromise])) as any;
+      const aiResponse = (await Promise.race([model.generateContent(safePrompt), timeoutPromise])) as any;
       const text = aiResponse.response.text();
       const cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(cleaned);
