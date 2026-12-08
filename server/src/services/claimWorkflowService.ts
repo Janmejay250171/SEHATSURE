@@ -26,9 +26,11 @@ import {
   UpdateBillItemRequest,
   RegisterAmendmentRequest,
   ReassessClaimRequest,
+  RecordSettlementRequest,
   AssessmentComparisonResult,
   LineItemComparisonDiff
 } from '../types/claimApi.js';
+import { ActualSettlementRecord } from '../types/claim.js';
 import { resolvePolicyApplicability } from './policyVersionService.js';
 import { clauseIndexingService, IRDAI_STATUTORY_NON_PAYABLE_CLAUSES } from './clauseIndexingService.js';
 import { HybridRetrievalService } from './hybridRetrievalService.js';
@@ -545,6 +547,165 @@ export class ClaimWorkflowService {
       resolvedReviewReasons,
       changeSummary: reason || 'Claim assessment recomputation comparison'
     } as any as AssessmentComparisonResult;
+  }
+
+  // ==========================================================================
+  // 7. Actual TPA Settlement Recording & Pilot Calibration Analytics
+  // ==========================================================================
+
+  public async recordActualSettlement(
+    claimId: string,
+    payload: RecordSettlementRequest,
+    userId?: string | null
+  ): Promise<ClaimAssessmentState> {
+    const claim = await this.getClaim(claimId, userId);
+    if (!claim) {
+      throw new Error(`Claim '${claimId}' not found.`);
+    }
+
+    const totalClaimedPaise = claim.ledger?.totalClaimedPaise ?? claim.bill.originalBillTotalPaise ?? 0;
+    const predictedPaise = claim.ledger?.finalInsurerPayablePaise ?? 0;
+    const actualApprovedPaise =
+      payload.actualApprovedPaise !== undefined
+        ? payload.actualApprovedPaise
+        : rupeesToPaise(payload.actualApprovedRupees || 0);
+    const actualDeductedPaise =
+      payload.actualDeductedPaise !== undefined
+        ? payload.actualDeductedPaise
+        : payload.actualDeductedRupees !== undefined
+          ? rupeesToPaise(payload.actualDeductedRupees)
+          : Math.max(0, totalClaimedPaise - actualApprovedPaise);
+    const avoidableDeductionPreventedPaise =
+      payload.avoidableDeductionPreventedPaise !== undefined
+        ? payload.avoidableDeductionPreventedPaise
+        : payload.avoidableDeductionPreventedRupees !== undefined
+          ? rupeesToPaise(payload.avoidableDeductionPreventedRupees)
+          : 0;
+
+    const predictionErrorPaise = actualApprovedPaise - predictedPaise;
+    const denominator = Math.max(1, actualApprovedPaise, predictedPaise);
+    const predictionErrorPercent = Number(
+      ((Math.abs(predictionErrorPaise) / denominator) * 100).toFixed(2)
+    );
+
+    const record: ActualSettlementRecord = {
+      recordedAt: new Date().toISOString(),
+      settlementDate: payload.settlementDate || new Date().toISOString().substring(0, 10),
+      insurerName: payload.insurerName || null,
+      tpaName: payload.tpaName || null,
+      actualApprovedPaise,
+      actualDeductedPaise,
+      tpaQueryRaised: Boolean(payload.tpaQueryRaised),
+      tpaQueryReason: payload.tpaQueryReason || null,
+      avoidableDeductionPreventedPaise,
+      predictedInsurerPayablePaise: predictedPaise,
+      predictionErrorPaise,
+      predictionErrorPercent,
+      notes: payload.notes || null
+    };
+
+    const state = claim as ClaimStateWithHistory;
+    state.actualSettlement = record;
+    state.status = 'SETTLED';
+    state.updatedAt = new Date().toISOString();
+
+    await this.persistClaim(state);
+    return state;
+  }
+
+  public async getCalibrationMetrics(): Promise<{
+    totalClaimsAudited: number;
+    settledClaimsCount: number;
+    meanAbsoluteErrorPercent: number;
+    within5PercentCount: number;
+    within10PercentCount: number;
+    tpaQueryCount: number;
+    tpaQueryRatePercent: number;
+    totalPredictedPaise: number;
+    totalActualApprovedPaise: number;
+    totalAvoidableDeductionsPreventedPaise: number;
+    recentSettlements: Array<{
+      claimId: string;
+      hospitalName: string;
+      insurerName: string | null;
+      predictedPaise: number;
+      actualApprovedPaise: number;
+      errorPercent: number;
+      avoidableDeductionPreventedPaise: number;
+      tpaQueryRaised: boolean;
+      settlementDate: string | null;
+    }>;
+  }> {
+    const claimMap = new Map<string, any>();
+    for (const [id, c] of this.memoryClaims.entries()) {
+      claimMap.set(id, c);
+    }
+    if (mongoose.connection.readyState === 1) {
+      try {
+        const dbClaims = await ClaimAssessment.find({})
+          .sort({ updatedAt: -1 })
+          .limit(500)
+          .lean();
+        for (const dc of dbClaims) {
+          if (!claimMap.has(dc.claimId)) {
+            claimMap.set(dc.claimId, dc);
+          } else {
+            const mem = claimMap.get(dc.claimId);
+            if (!mem.actualSettlement && (dc as any).actualSettlement) {
+              claimMap.set(dc.claimId, dc);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[ClaimWorkflow] Calibration DB read warning:', (err as any)?.message);
+      }
+    }
+
+    const allClaims = Array.from(claimMap.values());
+    const settled = allClaims.filter((c) => Boolean(c.actualSettlement));
+
+    const settledCount = settled.length;
+    const sumErrorPct = settled.reduce((s, c) => s + (c.actualSettlement.predictionErrorPercent || 0), 0);
+    const meanAbsoluteErrorPercent = settledCount > 0 ? Number((sumErrorPct / settledCount).toFixed(2)) : 0;
+    const within5PercentCount = settled.filter((c) => (c.actualSettlement.predictionErrorPercent || 0) <= 5).length;
+    const within10PercentCount = settled.filter((c) => (c.actualSettlement.predictionErrorPercent || 0) <= 10).length;
+    const tpaQueryCount = settled.filter((c) => Boolean(c.actualSettlement.tpaQueryRaised)).length;
+    const tpaQueryRatePercent = settledCount > 0 ? Number(((tpaQueryCount / settledCount) * 100).toFixed(1)) : 0;
+    const totalPredictedPaise = settled.reduce((s, c) => s + (c.actualSettlement.predictedInsurerPayablePaise || 0), 0);
+    const totalActualApprovedPaise = settled.reduce((s, c) => s + (c.actualSettlement.actualApprovedPaise || 0), 0);
+    const totalAvoidableDeductionsPreventedPaise = settled.reduce(
+      (s, c) => s + (c.actualSettlement.avoidableDeductionPreventedPaise || 0),
+      0
+    );
+
+    const recentSettlements = settled
+      .sort((a, b) => String(b.actualSettlement.recordedAt).localeCompare(String(a.actualSettlement.recordedAt)))
+      .slice(0, 10)
+      .map((c) => ({
+        claimId: c.claimId,
+        hospitalName: c.bill?.hospitalName || 'Hospital',
+        insurerName: c.actualSettlement.insurerName || null,
+        predictedPaise: c.actualSettlement.predictedInsurerPayablePaise,
+        actualApprovedPaise: c.actualSettlement.actualApprovedPaise,
+        errorPercent: c.actualSettlement.predictionErrorPercent,
+        avoidableDeductionPreventedPaise: c.actualSettlement.avoidableDeductionPreventedPaise || 0,
+        tpaQueryRaised: Boolean(c.actualSettlement.tpaQueryRaised),
+        settlementDate: c.actualSettlement.settlementDate || null
+      }));
+
+    return {
+      totalClaimsAudited: allClaims.length,
+      settledClaimsCount: settledCount,
+      meanAbsoluteErrorPercent,
+      within5PercentCount,
+      within10PercentCount,
+      tpaQueryCount,
+      tpaQueryRatePercent,
+      totalPredictedPaise,
+      totalActualApprovedPaise,
+      totalAvoidableDeductionsPreventedPaise,
+      recentSettlements
+    };
   }
 
   // ==========================================================================

@@ -13,6 +13,7 @@ export interface ISavedDocument extends Omit<Document, '_id'> {
   sizeBytes: number;
   uploadTimestamp: string;
   storagePath: string; // Relative to storage root
+  gridFsFileId?: string | null; // Durable MongoDB GridFS object ID
   contentHashSha256: string;
   category: DocumentCategory;
   analysisStatus: AnalysisStatus;
@@ -34,6 +35,7 @@ const SavedDocumentSchema = new Schema<ISavedDocument>(
     sizeBytes: { type: Number, required: true },
     uploadTimestamp: { type: String, required: true },
     storagePath: { type: String, required: true },
+    gridFsFileId: { type: String, default: null },
     contentHashSha256: { type: String, required: true, index: true },
     category: {
       type: String,

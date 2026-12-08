@@ -93,11 +93,14 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
     applyTier2Defaults(extractedData);
 
     extractedData.rawTextRef = `uploads/${policyId}.pdf`;
+    const authUser = await getUserFromRequest(req);
+    const ownerUserId = authUser?._id?.toString() || null;
 
     let policyJson: any;
     if (mongoose.connection.readyState === 1) {
       const policyDoc = await Policy.create({
         _id: policyId,
+        ownerUserId,
         confirmedByUser: false,
         ...extractedData
       });
@@ -105,6 +108,7 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
     } else {
       policyJson = {
         _id: policyId,
+        ownerUserId,
         confirmedByUser: false,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -119,13 +123,12 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
     let savedDocumentId: string | null = null;
     let savedDocumentSha256: string | null = null;
     try {
-      const authUser = await getUserFromRequest(req);
       const savedDoc = await documentStorageService.saveDocument({
         fileBuffer: file.buffer,
         originalFilename: file.originalname,
         mimeType: file.mimetype || 'application/pdf',
         category: 'policy',
-        userId: authUser?._id?.toString() || 'anonymous',
+        userId: ownerUserId || 'anonymous',
         relatedEntityId: policyId,
         analysisSnapshot: policyJson,
         modelVersion: '1.0.0'
@@ -295,6 +298,17 @@ export async function getPolicyById(req: Request, res: Response): Promise<void> 
 
     let policy = await Policy.findById(id);
 
+    const reqUser = await getUserFromRequest(req);
+    if (policy && (policy as any).ownerUserId && reqUser && (policy as any).ownerUserId !== reqUser._id?.toString()) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: You do not own this policy.'
+        }
+      });
+      return;
+    }
+
     if (!policy) {
       const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id) || DEMO_POLICIES[0];
       if (demo) {
@@ -334,6 +348,17 @@ export async function updatePolicy(req: Request, res: Response): Promise<void> {
   try {
     const id = req.params.id;
     let policy = await Policy.findById(id);
+
+    const reqUser = await getUserFromRequest(req);
+    if (policy && (policy as any).ownerUserId && reqUser && (policy as any).ownerUserId !== reqUser._id?.toString()) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: You do not own this policy.'
+        }
+      });
+      return;
+    }
 
     if (!policy) {
       const demo = DEMO_POLICIES.find((d) => d.id === id || d.key === id) || DEMO_POLICIES[0];
@@ -413,6 +438,17 @@ export async function getPolicyDocument(req: Request, res: Response): Promise<vo
     const id = req.params.id;
     const policy = await Policy.findById(id);
 
+    const reqUser = await getUserFromRequest(req);
+    if (policy && (policy as any).ownerUserId && reqUser && (policy as any).ownerUserId !== reqUser._id?.toString()) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: You do not own this policy document.'
+        }
+      });
+      return;
+    }
+
     if (!policy || !policy.rawTextRef) {
       res.status(404).json({
         error: {
@@ -453,6 +489,17 @@ export async function deletePolicy(req: Request, res: Response): Promise<void> {
   try {
     const id = req.params.id;
     const policy = await Policy.findById(id);
+
+    const reqUser = await getUserFromRequest(req);
+    if (policy && (policy as any).ownerUserId && reqUser && (policy as any).ownerUserId !== reqUser._id?.toString()) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: You do not have permission to delete this policy.'
+        }
+      });
+      return;
+    }
 
     if (!policy) {
       res.status(404).json({

@@ -4,7 +4,8 @@ import {
   CreateClaimRequestSchema,
   UpdateBillItemRequestSchema,
   RegisterAmendmentRequestSchema,
-  ReassessClaimRequestSchema
+  ReassessClaimRequestSchema,
+  RecordSettlementRequestSchema
 } from '../types/claimApi.js';
 import { billExtractionService } from '../services/billExtractionService.js';
 import { claimWorkflowService } from '../services/claimWorkflowService.js';
@@ -42,19 +43,12 @@ export async function uploadBill(req: Request, res: Response): Promise<void> {
     let result: any;
 
     if (isImage) {
-      // Create initial bill record for uploaded image
-      result = billExtractionService.ingestStructuredBill({
-        billId: `bill_${Date.now()}_img`,
-        hospitalName: 'Hospital / Clinic (Image Upload)',
-        sourceDocumentRef: file.originalname,
-        originalBillTotalPaise: 0,
-        calculatedItemsTotalPaise: 0,
-        reconciliationDifferencePaise: 0,
-        lineItems: []
-      });
-      result.extractionWarnings = [
-        'Hospital bill was uploaded as an image. Visual verification confirmed; please review/confirm line items.'
-      ];
+      // Extract itemized lines from uploaded hospital bill image via Gemini Vision OCR (with safe manual fallback)
+      result = await billExtractionService.extractBillWithVision(
+        file.buffer,
+        file.mimetype || 'image/jpeg',
+        file.originalname
+      );
     } else {
       result = await billExtractionService.extractBillFromPdf(file.buffer, file.originalname);
     }
@@ -509,4 +503,61 @@ export async function getDemoScenarios(_req: Request, res: Response): Promise<vo
     status: 'success',
     data: scenarios
   });
+}
+
+export async function recordSettlement(req: Request, res: Response): Promise<void> {
+  try {
+    const claimId = String(req.params.claimId || '');
+    const parseResult = RecordSettlementRequestSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid settlement outcome payload.',
+          details: parseResult.error.format()
+        }
+      });
+      return;
+    }
+
+    const user = await getUserFromRequest(req);
+    const updatedClaim = await claimWorkflowService.recordActualSettlement(
+      claimId,
+      parseResult.data,
+      user?._id?.toString()
+    );
+
+    res.status(200).json({
+      status: 'success',
+      data: updatedClaim
+    });
+  } catch (err: any) {
+    if (err.message?.includes('ACCESS_DENIED')) {
+      res.status(403).json({ error: { code: 'ACCESS_DENIED', message: err.message } });
+      return;
+    }
+    if (err.message?.includes('not found')) {
+      res.status(404).json({ error: { code: 'CLAIM_NOT_FOUND', message: err.message } });
+      return;
+    }
+    console.error('[ClaimController] Error recording settlement:', err);
+    res.status(500).json({
+      error: { code: 'SETTLEMENT_RECORD_FAILED', message: err.message || 'Failed to record settlement outcome.' }
+    });
+  }
+}
+
+export async function getCalibrationAnalytics(_req: Request, res: Response): Promise<void> {
+  try {
+    const metrics = await claimWorkflowService.getCalibrationMetrics();
+    res.status(200).json({
+      status: 'success',
+      data: metrics
+    });
+  } catch (err: any) {
+    console.error('[ClaimController] Error fetching calibration analytics:', err);
+    res.status(500).json({
+      error: { code: 'CALIBRATION_ANALYTICS_FAILED', message: 'Failed to retrieve calibration analytics.' }
+    });
+  }
 }

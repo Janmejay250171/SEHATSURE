@@ -1,3 +1,16 @@
+function getAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  try {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('sehatsure_auth_token') : null;
+    if (token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return headers;
+}
+
 export async function uploadPolicyPdf(file, onProgressStep) {
   const formData = new FormData();
   formData.append('file', file);
@@ -6,6 +19,7 @@ export async function uploadPolicyPdf(file, onProgressStep) {
 
   const res = await fetch('/api/policy/upload', {
     method: 'POST',
+    headers: getAuthHeaders(),
     body: formData
   });
 
@@ -38,7 +52,9 @@ export async function createPolicyFromDemo(key) {
 }
 
 export async function getPolicy(id) {
-  const res = await fetch(`/api/policy/${id}`);
+  const res = await fetch(`/api/policy/${id}`, {
+    headers: getAuthHeaders()
+  });
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error?.message || 'Policy not found.');
@@ -49,9 +65,9 @@ export async function getPolicy(id) {
 export async function updatePolicy(id, updates) {
   const res = await fetch(`/api/policy/${id}`, {
     method: 'PUT',
-    headers: {
+    headers: getAuthHeaders({
       'Content-Type': 'application/json'
-    },
+    }),
     body: JSON.stringify(updates)
   });
 
@@ -66,7 +82,8 @@ export async function updatePolicy(id, updates) {
 
 export async function deletePolicyApi(id) {
   const res = await fetch(`/api/policy/${id}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: getAuthHeaders()
   });
   const data = await res.json();
   if (!res.ok) {
@@ -166,6 +183,7 @@ export async function uploadBillPdf(file) {
 
   const res = await fetch('/api/claims/bills/upload', {
     method: 'POST',
+    headers: getAuthHeaders(),
     body: formData
   });
 
@@ -186,7 +204,7 @@ export async function getDemoClaimScenarios() {
 }
 
 export async function createClaimAssessment(payload, token = null) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const res = await fetch('/api/claims/assess', {
@@ -300,6 +318,31 @@ export async function compareClaimAssessments(claimId, baseAssessmentId = null, 
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error?.message || 'Failed to compare assessments.');
+  }
+  return data.data;
+}
+
+export async function recordClaimSettlement(claimId, payload, token = null) {
+  const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(`/api/claims/${claimId}/settlement`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error?.message || 'Failed to record TPA settlement outcome.');
+  }
+  return data.data;
+}
+
+export async function getCalibrationMetrics() {
+  const res = await fetch('/api/claims/analytics/calibration');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error?.message || 'Failed to fetch calibration analytics.');
   }
   return data.data;
 }

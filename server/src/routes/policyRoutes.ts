@@ -10,6 +10,7 @@ import {
   deletePolicy
 } from '../controllers/policyController.js';
 import { askPolicyQuestion } from '../controllers/policyChatController.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 const upload = multer({
@@ -19,8 +20,20 @@ const upload = multer({
   }
 });
 
+const policyUploadLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: 'Too many policy upload requests. Please try again in 15 minutes.'
+});
+
+const policyChatLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 80,
+  message: 'Too many policy assistant queries. Please wait a few minutes.'
+});
+
 // Upload Policy PDF
-router.post('/upload', upload.single('file'), uploadPolicy);
+router.post('/upload', policyUploadLimiter, upload.single('file'), uploadPolicy);
 
 // Get Demo Policies list
 router.get('/demo', getDemoPolicies);
@@ -32,7 +45,7 @@ router.post('/demo/:key', createPolicyFromDemo);
 router.get('/:id', getPolicyById);
 
 // Ask SehatSure Policy Chatbot (FIN-01 Conversational Assistant)
-router.post('/:id/chat', askPolicyQuestion);
+router.post('/:id/chat', policyChatLimiter, askPolicyQuestion);
 
 // Controlled Policy Document retrieval (P0.8)
 router.get('/:id/document', getPolicyDocument);

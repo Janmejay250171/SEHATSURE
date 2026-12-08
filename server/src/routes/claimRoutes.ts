@@ -10,8 +10,11 @@ import {
   registerAmendment,
   reassessClaim,
   compareAssessments,
-  getDemoScenarios
+  getDemoScenarios,
+  recordSettlement,
+  getCalibrationAnalytics
 } from '../controllers/claimController.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 const upload = multer({
@@ -21,8 +24,14 @@ const upload = multer({
   }
 });
 
-// 1. Upload & Extract Itemized Bill (Multipart PDF)
-router.post('/bills/upload', upload.single('file'), uploadBill);
+const billUploadLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many bill uploads from this IP. Please try again in 15 minutes.'
+});
+
+// 1. Upload & Extract Itemized Bill (Multipart PDF or Phone Photo OCR)
+router.post('/bills/upload', billUploadLimiter, upload.single('file'), uploadBill);
 
 // 2. Create Claim Assessment
 router.post('/assess', createClaim);
@@ -30,6 +39,9 @@ router.post('/assess', createClaim);
 // 2b. FIN-01 Demonstration Scenarios
 router.get('/scenarios', getDemoScenarios);
 router.get('/demo/scenarios', getDemoScenarios);
+
+// 2c. Pilot Settlement Calibration & Accuracy Analytics
+router.get('/analytics/calibration', getCalibrationAnalytics);
 
 // 3. Get Claim Assessment State
 router.get('/:claimId', getClaim);
@@ -51,5 +63,8 @@ router.post('/:claimId/reassess', reassessClaim);
 
 // 9. Compare Assessment Versions
 router.get('/:claimId/compare', compareAssessments);
+
+// 10. Record Actual TPA Settlement Ground Truth for Calibration
+router.post('/:claimId/settlement', recordSettlement);
 
 export default router;

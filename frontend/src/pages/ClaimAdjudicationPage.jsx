@@ -27,7 +27,9 @@ import {
   getClaimEvidence,
   updateClaimItem,
   reassessClaim,
-  compareClaimAssessments
+  compareClaimAssessments,
+  recordClaimSettlement,
+  getCalibrationMetrics
 } from '../services/api';
 import ClaimScenarioSelector from '../components/ClaimScenarioSelector';
 import ClaimLedgerTable from '../components/ClaimLedgerTable';
@@ -76,8 +78,25 @@ export default function ClaimAdjudicationPage({
   const [editingItem, setEditingItem] = useState(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  // 1. Fetch Demo Scenarios on mount
+  // Pilot Settlement Calibration State
+  const [calibration, setCalibration] = useState(null);
+  const [actualApprovedRupees, setActualApprovedRupees] = useState('');
+  const [avoidablePreventedRupees, setAvoidablePreventedRupees] = useState('');
+  const [tpaQueryRaised, setTpaQueryRaised] = useState(false);
+  const [tpaQueryReason, setTpaQueryReason] = useState('');
+  const [settlementInsurer, setSettlementInsurer] = useState('');
+  const [isSavingSettlement, setIsSavingSettlement] = useState(false);
+  const [settlementFeedback, setSettlementFeedback] = useState(null);
+
+  const refreshCalibration = () => {
+    getCalibrationMetrics()
+      .then(setCalibration)
+      .catch(() => {});
+  };
+
+  // 1. Fetch Demo Scenarios & Pilot Calibration Metrics on mount
   useEffect(() => {
+    refreshCalibration();
     getDemoClaimScenarios()
       .then((data) => {
         setScenarios(data);
@@ -262,6 +281,31 @@ export default function ClaimAdjudicationPage({
     }
   };
 
+  const handleSaveSettlement = async (e) => {
+    e.preventDefault();
+    if (!currentClaim?.claimId || actualApprovedRupees === '') return;
+    setIsSavingSettlement(true);
+    setSettlementFeedback(null);
+    try {
+      const updated = await recordClaimSettlement(currentClaim.claimId, {
+        actualApprovedRupees: Number(actualApprovedRupees),
+        avoidableDeductionPreventedRupees: Number(avoidablePreventedRupees || 0),
+        tpaQueryRaised,
+        tpaQueryReason: tpaQueryReason.trim() || null,
+        insurerName: settlementInsurer.trim() || activePolicy?.insurer || null
+      });
+      setCurrentClaim(updated);
+      setSettlementFeedback(
+        `Saved settlement ground truth (Prediction error: ${updated.actualSettlement?.predictionErrorPercent ?? 0}%).`
+      );
+      refreshCalibration();
+    } catch (err) {
+      setSettlementFeedback(`Error: ${err.message}`);
+    } finally {
+      setIsSavingSettlement(false);
+    }
+  };
+
   const handleResetToUpload = () => {
     setActiveScenarioId(null);
     setCurrentClaim(null);
@@ -295,9 +339,37 @@ export default function ClaimAdjudicationPage({
         </div>
         <h1 className="claim-hero-title">Claim Breakdown & Verification</h1>
         <p className="claim-hero-desc">
-          Compare hospital bills against your policy coverage, exclusions, and deductibles in seconds.
+          Pre-submission TPA bill audit against policy clauses, proportionate room rent rules, and IRDAI non-payables.
+        </p>
+        <p style={{ fontSize: '12px', color: '#475569', marginTop: '8px' }}>
+          <strong>Estimate Notice:</strong> Pre-submission financial audit for decision support only — final claim admissibility remains strictly with your insurer/TPA.
         </p>
       </section>
+
+      {/* Pilot Calibration & Settlement Accuracy Metrics Bar */}
+      {calibration && (
+        <section
+          className="workspace-card"
+          aria-label="Pilot Settlement Calibration"
+          style={{ marginBottom: '16px', padding: '14px 18px', background: '#f8fafc', border: '1px solid #cbd5e1' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f766e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Hospital TPA Pre-Audit Calibration
+              </div>
+              <div style={{ fontSize: '13px', color: '#334155', marginTop: '2px' }}>
+                Audited Claims: <strong>{calibration.totalClaimsAudited}</strong> • Recorded Settlements: <strong>{calibration.settledClaimsCount}</strong>
+                {calibration.settledClaimsCount > 0 && (
+                  <>
+                    {' '}• Mean Error: <strong>{calibration.meanAbsoluteErrorPercent}%</strong> • Within ±5%: <strong>{calibration.within5PercentCount}/{calibration.settledClaimsCount}</strong> • Query Rate: <strong>{calibration.tpaQueryRatePercent}%</strong> • Deductions Avoided: <strong>{formatInr(calibration.totalAvoidableDeductionsPreventedPaise)}</strong>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Demonstration Scenario Picker */}
       <ClaimScenarioSelector
@@ -422,7 +494,7 @@ export default function ClaimAdjudicationPage({
               <input
                 id="bill-file-input"
                 type="file"
-                accept=".pdf"
+                accept=".pdf,image/png,image/jpeg,image/webp"
                 className="hidden-file-input"
                 onChange={handleFileUpload}
                 disabled={isUploadingBill}
@@ -431,11 +503,11 @@ export default function ClaimAdjudicationPage({
                 <UploadCloud size={32} className="text-primary" />
                 <span className="dropzone-text">
                   {isUploadingBill
-                    ? 'Processing PDF invoice...'
-                    : 'Upload hospital bill (PDF) or drag and drop'}
+                    ? 'Extracting invoice items via OCR...'
+                    : 'Upload hospital bill (PDF or Phone Photo: PNG/JPG/WebP)'}
                 </span>
                 <span className="dropzone-sub">
-                  Supports itemized hospital bills & discharge summaries
+                  Supports digital PDFs, scanned bills, and mobile camera photos via Multimodal OCR
                 </span>
               </label>
             </div>
@@ -585,6 +657,94 @@ export default function ClaimAdjudicationPage({
                 ledger={currentLedger}
                 traceId={currentClaim?.traceId}
               />
+            </div>
+          </section>
+        )}
+
+        {/* Section H: Record Actual TPA Settlement Outcome (Ground-Truth Calibration) */}
+        {currentClaim && currentLedger && (
+          <section className="workspace-card" aria-label="Actual TPA Settlement Outcome" style={{ gridColumn: '1 / -1' }}>
+            <div className="card-header-flex">
+              <div className="header-title-box">
+                <CheckCircle2 size={18} className="text-primary" />
+                <h3>5. Record Actual TPA Settlement (Calibration & ROI)</h3>
+              </div>
+              {currentClaim.actualSettlement && (
+                <span className="badge-success font-mono text-sm">
+                  Error: {currentClaim.actualSettlement.predictionErrorPercent}%
+                </span>
+              )}
+            </div>
+            <div className="card-body">
+              <form onSubmit={handleSaveSettlement} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', alignItems: 'end' }}>
+                <div className="form-field">
+                  <label className="form-label">Actual TPA Approved (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    className="form-input font-mono"
+                    value={actualApprovedRupees}
+                    onChange={(e) => setActualApprovedRupees(e.target.value)}
+                    placeholder={String(Math.round((currentLedger.finalInsurerPayablePaise || 0) / 100))}
+                  />
+                </div>
+                <div className="form-field">
+                  <label className="form-label">Avoidable Deductions Saved (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="form-input font-mono"
+                    value={avoidablePreventedRupees}
+                    onChange={(e) => setAvoidablePreventedRupees(e.target.value)}
+                    placeholder="e.g. 12000"
+                  />
+                </div>
+                <div className="form-field">
+                  <label className="form-label">Insurer / TPA Name</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={settlementInsurer}
+                    onChange={(e) => setSettlementInsurer(e.target.value)}
+                    placeholder={activePolicy?.insurer || 'e.g. Medi Assist / ICICI'}
+                  />
+                </div>
+                <div className="form-field">
+                  <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={tpaQueryRaised}
+                      onChange={(e) => setTpaQueryRaised(e.target.checked)}
+                    />
+                    TPA Query Raised?
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={tpaQueryReason}
+                    onChange={(e) => setTpaQueryReason(e.target.value)}
+                    placeholder="Optional query reason"
+                  />
+                </div>
+                <div>
+                  <button
+                    type="submit"
+                    className="pill-btn pill-btn-primary"
+                    disabled={isSavingSettlement}
+                    style={{ width: '100%' }}
+                  >
+                    {isSavingSettlement ? 'Saving...' : 'Save Actual Settlement'}
+                  </button>
+                </div>
+              </form>
+              {settlementFeedback && (
+                <div style={{ marginTop: '10px', fontSize: '13px', color: '#0f766e', fontWeight: 600 }}>
+                  {settlementFeedback}
+                </div>
+              )}
             </div>
           </section>
         )}

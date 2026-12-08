@@ -249,7 +249,25 @@ const ClaimAssessmentSchema = new Schema<ClaimAssessmentModelType>(
     },
     reviewReasons: { type: [String], default: [] },
     ledger: { type: ClaimLedgerSchema, default: null },
-    traceId: { type: String, required: true }
+    traceId: { type: String, required: true },
+    actualSettlement: {
+      type: {
+        recordedAt: String,
+        settlementDate: { type: String, default: null },
+        insurerName: { type: String, default: null },
+        tpaName: { type: String, default: null },
+        actualApprovedPaise: Number,
+        actualDeductedPaise: Number,
+        tpaQueryRaised: { type: Boolean, default: false },
+        tpaQueryReason: { type: String, default: null },
+        avoidableDeductionPreventedPaise: { type: Number, default: 0 },
+        predictedInsurerPayablePaise: Number,
+        predictionErrorPaise: Number,
+        predictionErrorPercent: Number,
+        notes: { type: String, default: null }
+      },
+      default: null
+    }
   },
   {
     timestamps: true,

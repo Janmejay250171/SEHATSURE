@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import { GoogleGenerativeAI } from '@google/generative-ai';
+import { config } from '../config/env.js';
 import {
   MoneyMinor,
   rupeesToPaise,
@@ -96,7 +98,15 @@ export class BillExtractionService {
     }
 
     if (pages.length === 0 || pages.every(p => !p.text || p.text.trim().length === 0)) {
-      // Scanned document or empty text
+      // For scanned/image-only PDFs in live environments, attempt Gemini Vision OCR
+      if (process.env.NODE_ENV !== 'test' || process.env.TEST_GEMINI_LIVE) {
+        const visionResult = await this.extractBillWithVision(pdfBuffer, 'application/pdf', filename);
+        if (visionResult.lineItems.length > 0) {
+          return visionResult;
+        }
+      }
+
+      // Scanned document or empty text fallback
       return {
         billId,
         hospitalName: 'Hospital / Healthcare Provider',
@@ -160,6 +170,171 @@ export class BillExtractionService {
       extractionWarnings,
       isExtractionComplete: lineItems.length > 0 && reconciliationDifferencePaise === 0
     };
+  }
+
+  /**
+   * Multimodal Gemini Vision OCR for phone photos (PNG/JPEG/WebP) and scanned PDF invoices.
+   */
+  public async extractBillWithVision(
+    fileBuffer: Buffer,
+    mimeType: string,
+    filename: string = 'bill_photo.jpg'
+  ): Promise<BillUploadResponse> {
+    const billId = `bill_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const emptyFallback = (warningMsg: string): BillUploadResponse => ({
+      billId,
+      hospitalName: 'Hospital / Clinic (Image Upload)',
+      sourceDocumentRef: filename,
+      billDate: null,
+      admissionDate: null,
+      dischargeDate: null,
+      originalBillTotalPaise: 0,
+      calculatedItemsTotalPaise: 0,
+      reconciliationDifferencePaise: 0,
+      reconciliationStatus: 'PENDING_REVIEW',
+      lineItems: [],
+      extractionWarnings: [warningMsg],
+      isExtractionComplete: false
+    });
+
+    const apiKey = (config.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey || (process.env.NODE_ENV === 'test' && !process.env.TEST_GEMINI_LIVE)) {
+      return emptyFallback(
+        'Hospital bill was uploaded as an image. OCR API key unavailable; please review or enter line items manually.'
+      );
+    }
+
+    const prompt = `Extract all itemized hospital billing details from this invoice image/PDF.
+Return ONLY valid JSON with no markdown fences:
+{
+  "hospitalName": "string or null",
+  "billDate": "YYYY-MM-DD or null",
+  "admissionDate": "YYYY-MM-DD or null",
+  "dischargeDate": "YYYY-MM-DD or null",
+  "statedGrossTotalRupees": number or null,
+  "lineItems": [
+    {
+      "description": "exact line item text",
+      "quantity": number,
+      "unitPriceRupees": number,
+      "totalRupees": number
+    }
+  ]
+}
+RULES:
+- Extract every line item visible on the bill. Do NOT sum or invent items that are not shown.
+- Amounts must be plain numbers in Indian Rupees (no symbols or commas).`;
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const primaryModel = config.geminiModel || 'gemini-3.1-flash-lite';
+    const fallbackModel = primaryModel === 'gemini-3.5-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-3.5-flash-lite';
+    const base64Data = fileBuffer.toString('base64');
+
+    let rawText = '';
+    for (const modelName of [primaryModel, fallbackModel]) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: { responseMimeType: 'application/json', temperature: 0 }
+        });
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Vision OCR request timed out (25s)')), 25000)
+        );
+        const res = await Promise.race([
+          model.generateContent([
+            { inlineData: { mimeType, data: base64Data } },
+            { text: prompt }
+          ]),
+          timeoutPromise
+        ]);
+        rawText = res.response.text();
+        if (rawText) break;
+      } catch (err: any) {
+        console.warn(`[BillExtractionService] Vision OCR failed on ${modelName}:`, err?.message || err);
+      }
+    }
+
+    if (!rawText) {
+      return emptyFallback(
+        'Could not automatically extract line items from the uploaded image. Please enter line items manually.'
+      );
+    }
+
+    try {
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      const rawItems = Array.isArray(parsed.lineItems) ? parsed.lineItems : [];
+      const lineItems: ClaimLineItem[] = rawItems
+        .filter((it: any) => it && typeof it.description === 'string' && it.description.trim().length > 0)
+        .map((it: any, idx: number) => {
+          const desc = it.description.trim();
+          const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+          const totalRupees = Number(it.totalRupees) || (Number(it.unitPriceRupees) || 0) * qty;
+          const unitRupees = Number(it.unitPriceRupees) || (qty > 0 ? totalRupees / qty : totalRupees);
+          const category = this.classifyCategory(desc);
+          const isNonPayable = this.isStatutoryNonPayable(desc) || category === 'CONSUMABLES_NON_PAYABLES';
+          return {
+            itemId: `item_${billId.substring(5, 11)}_${idx + 1}`,
+            originalDescription: desc,
+            normalizedDescription: null,
+            category,
+            quantity: qty,
+            unitPricePaise: rupeesToPaise(unitRupees),
+            claimedAmountPaise: rupeesToPaise(totalRupees),
+            currency: 'INR' as const,
+            provenance: {
+              sourceType: 'OCR_PDF_EXTRACTION',
+              pageNumber: 1,
+              lineNumber: idx + 1,
+              rawExtractedText: `${desc} ${qty} ${unitRupees} ${totalRupees}`,
+              extractedTimestamp: new Date().toISOString(),
+              confidenceScore: 0.85
+            },
+            classificationStatus: 'AUTOMATIC_EXACT',
+            reviewFlags: isNonPayable ? ['IRDAI_NON_PAYABLE'] : [],
+            isNonPayableByRegulation: isNonPayable
+          };
+        });
+
+      const calculatedItemsTotalPaise = lineItems.reduce((sum, item) => sum + item.claimedAmountPaise, 0);
+      const statedGrossPaise =
+        typeof parsed.statedGrossTotalRupees === 'number' && parsed.statedGrossTotalRupees > 0
+          ? rupeesToPaise(parsed.statedGrossTotalRupees)
+          : null;
+      const originalBillTotalPaise = statedGrossPaise !== null ? statedGrossPaise : calculatedItemsTotalPaise;
+      const reconciliationDifferencePaise = originalBillTotalPaise - calculatedItemsTotalPaise;
+      const warnings: string[] = [
+        'Extracted via Multimodal Vision OCR from uploaded image/scan. Please verify quantities and totals.'
+      ];
+      let reconciliationStatus: BillReconciliationStatus = lineItems.length === 0 ? 'PENDING_REVIEW' : 'RECONCILED';
+      if (lineItems.length > 0 && reconciliationDifferencePaise !== 0) {
+        reconciliationStatus = 'DISCREPANCY';
+        warnings.push(
+          `Stated bill gross (₹${paiseToRupees(originalBillTotalPaise).toLocaleString('en-IN')}) differs from OCR items total (₹${paiseToRupees(calculatedItemsTotalPaise).toLocaleString('en-IN')}).`
+        );
+      }
+
+      return {
+        billId,
+        hospitalName: (parsed.hospitalName && String(parsed.hospitalName).trim()) || 'Hospital / Clinic',
+        sourceDocumentRef: filename,
+        billDate: parsed.billDate || null,
+        admissionDate: parsed.admissionDate || null,
+        dischargeDate: parsed.dischargeDate || null,
+        originalBillTotalPaise,
+        calculatedItemsTotalPaise,
+        reconciliationDifferencePaise,
+        reconciliationStatus,
+        lineItems,
+        extractionWarnings: warnings,
+        isExtractionComplete: lineItems.length > 0 && reconciliationDifferencePaise === 0
+      };
+    } catch (parseErr: any) {
+      console.warn('[BillExtractionService] Vision JSON parse error:', parseErr?.message || parseErr);
+      return emptyFallback(
+        'Vision OCR output could not be structured automatically. Please review/enter line items manually.'
+      );
+    }
   }
 
   /**

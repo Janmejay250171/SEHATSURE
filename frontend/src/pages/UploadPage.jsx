@@ -210,6 +210,20 @@ export default function UploadPage({ onPolicyLoaded, onRequireAuth }) {
           isLoggedIn={!!user}
           onRequireAuth={onRequireAuth}
         />
+        <div
+          style={{
+            marginTop: '10px',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            fontSize: '12px',
+            color: '#475569',
+            lineHeight: 1.45
+          }}
+        >
+          <strong>Privacy & Decision-Support Notice (DPDP Act):</strong> By uploading a policy document, you consent to automated clause extraction strictly for generating pre-admission cost & coverage estimates. SehatSure provides financial decision support—not an insurer cashless guarantee or IRDAI intermediary advice.
+        </div>
       </div>
 
       {/* Demo Policies */}

@@ -32,11 +32,14 @@ const allowedOrigins = [
 
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin) return callback(null, true); // Allow curl, mobile, same-origin
+    if (!origin) return callback(null, true); // Allow same-origin, curl, server-to-server
     if (allowedOrigins.includes(origin) || origin.endsWith('.onrender.com')) {
       return callback(null, true);
     }
-    return callback(null, true); // Permissive in production for client flexibility
+    if (process.env.NODE_ENV !== 'production') {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin '${origin}' not allowed by CORS policy.`));
   },
   credentials: true
 }));

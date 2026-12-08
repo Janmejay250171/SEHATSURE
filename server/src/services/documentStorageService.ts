@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
+import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import { SavedDocument, ISavedDocument, DocumentCategory, AnalysisStatus } from '../models/SavedDocument.js';
@@ -53,6 +54,50 @@ export class DocumentStorageService {
     return filename.replace(/[^a-zA-Z0-9._-]/g, '_');
   }
 
+  private getGridFsBucket() {
+    if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+      return null;
+    }
+    return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'documents' });
+  }
+
+  private async uploadBufferToGridFs(buffer: Buffer, filename: string, metadata: Record<string, any>): Promise<string | null> {
+    const bucket = this.getGridFsBucket();
+    if (!bucket) return null;
+    return new Promise((resolve) => {
+      try {
+        const uploadStream = bucket.openUploadStream(filename, { metadata });
+        uploadStream.on('finish', () => resolve(uploadStream.id.toString()));
+        uploadStream.on('error', (err) => {
+          console.warn('[DocumentStorage] GridFS upload warning:', err.message);
+          resolve(null);
+        });
+        Readable.from(buffer).pipe(uploadStream);
+      } catch (err: any) {
+        console.warn('[DocumentStorage] GridFS init warning:', err?.message || err);
+        resolve(null);
+      }
+    });
+  }
+
+  private async readBufferFromGridFs(gridFsFileId?: string | null): Promise<Buffer | null> {
+    if (!gridFsFileId) return null;
+    const bucket = this.getGridFsBucket();
+    if (!bucket) return null;
+    return new Promise((resolve) => {
+      try {
+        const objectId = new mongoose.Types.ObjectId(gridFsFileId);
+        const chunks: Buffer[] = [];
+        const dlStream = bucket.openDownloadStream(objectId);
+        dlStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        dlStream.on('end', () => resolve(Buffer.concat(chunks)));
+        dlStream.on('error', () => resolve(null));
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
   /**
    * Durably persists original file bytes with SHA-256 integrity hash and MongoDB metadata.
    */
@@ -87,6 +132,14 @@ export class DocumentStorageService {
     // Relative storage path from repository root for portability
     const relativePath = path.relative(path.resolve(__dirname, '../../'), fullDiskPath).replace(/\\/g, '/');
 
+    // Persist durable bytes to MongoDB GridFS (survives ephemeral container restarts on Render)
+    const gridFsFileId = await this.uploadBufferToGridFs(fileBuffer, diskFilename, {
+      documentId,
+      contentHashSha256,
+      category,
+      userId
+    });
+
     const metadataPayload = {
       _id: documentId,
       documentId,
@@ -96,6 +149,7 @@ export class DocumentStorageService {
       sizeBytes: fileBuffer.length,
       uploadTimestamp: new Date().toISOString(),
       storagePath: relativePath,
+      gridFsFileId,
       contentHashSha256,
       category,
       analysisStatus: (analysisSnapshot ? 'processed' : 'pending') as AnalysisStatus,
@@ -182,23 +236,35 @@ export class DocumentStorageService {
   public async getDocumentStream(
     documentId: string,
     requestingUserId?: string
-  ): Promise<{ stream: fs.ReadStream; document: ISavedDocument; absolutePath: string }> {
+  ): Promise<{ stream: NodeJS.ReadableStream; document: ISavedDocument; absolutePath: string }> {
     const doc = await this.getDocumentById(documentId, requestingUserId);
 
     const absolutePath = path.resolve(__dirname, '../../', doc.storagePath);
-    if (!fs.existsSync(absolutePath)) {
-      const error: any = new Error(`Storage file missing on disk for document ID "${documentId}".`);
-      error.statusCode = 404;
-      error.code = 'FILE_MISSING_ON_DISK';
-      throw error;
+    if (fs.existsSync(absolutePath)) {
+      const stream = fs.createReadStream(absolutePath);
+      return { stream, document: doc, absolutePath };
     }
 
-    const stream = fs.createReadStream(absolutePath);
-    return { stream, document: doc, absolutePath };
+    // Fallback to durable MongoDB GridFS if ephemeral disk file was cleared
+    const bucket = this.getGridFsBucket();
+    if (bucket && doc.gridFsFileId) {
+      try {
+        const objectId = new mongoose.Types.ObjectId(doc.gridFsFileId);
+        const gridStream = bucket.openDownloadStream(objectId);
+        return { stream: gridStream, document: doc, absolutePath };
+      } catch {
+        // fall through to 404 below
+      }
+    }
+
+    const error: any = new Error(`Storage file missing on disk for document ID "${documentId}".`);
+    error.statusCode = 404;
+    error.code = 'FILE_MISSING_ON_DISK';
+    throw error;
   }
 
   /**
-   * Verifies disk file cryptographic integrity against the stored SHA-256 hash.
+   * Verifies disk or GridFS file cryptographic integrity against the stored SHA-256 hash.
    */
   public async verifyIntegrity(documentId: string): Promise<DocumentVerificationResult> {
     const doc = await SavedDocument.findOne({ documentId });
@@ -207,7 +273,15 @@ export class DocumentStorageService {
     }
 
     const absolutePath = path.resolve(__dirname, '../../', doc.storagePath);
-    if (!fs.existsSync(absolutePath)) {
+    let fileBuffer: Buffer | null = null;
+
+    if (fs.existsSync(absolutePath)) {
+      fileBuffer = fs.readFileSync(absolutePath);
+    } else if (doc.gridFsFileId) {
+      fileBuffer = await this.readBufferFromGridFs(doc.gridFsFileId);
+    }
+
+    if (!fileBuffer) {
       return {
         verified: false,
         documentId,
@@ -217,7 +291,6 @@ export class DocumentStorageService {
       };
     }
 
-    const fileBuffer = fs.readFileSync(absolutePath);
     const actualHash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
 
     return {
@@ -237,6 +310,18 @@ export class DocumentStorageService {
 
     doc.retentionStatus = 'deleted';
     await doc.save();
+
+    // Cleanup GridFS object if stored
+    if (doc.gridFsFileId) {
+      const bucket = this.getGridFsBucket();
+      if (bucket) {
+        try {
+          await bucket.delete(new mongoose.Types.ObjectId(doc.gridFsFileId));
+        } catch (gridErr) {
+          console.warn(`[DocumentStorage] Warning removing GridFS file for ${documentId}:`, gridErr);
+        }
+      }
+    }
 
     // Optionally cleanup disk file
     try {

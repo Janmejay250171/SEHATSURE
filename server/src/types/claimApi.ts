@@ -226,3 +226,27 @@ export interface AssessmentComparisonResult {
   // Audit explanation
   changeSummary: string;
 }
+
+// ============================================================================
+// Actual TPA Settlement Recording & Calibration Request Schema
+// ============================================================================
+
+export const RecordSettlementRequestSchema = z.object({
+  actualApprovedPaise: z.number().int().nonnegative().optional(),
+  actualApprovedRupees: z.number().nonnegative().optional(),
+  actualDeductedPaise: z.number().int().nonnegative().optional(),
+  actualDeductedRupees: z.number().nonnegative().optional(),
+  tpaQueryRaised: z.boolean().optional().default(false),
+  tpaQueryReason: z.string().optional().nullable(),
+  settlementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  insurerName: z.string().optional().nullable(),
+  tpaName: z.string().optional().nullable(),
+  avoidableDeductionPreventedPaise: z.number().int().nonnegative().optional(),
+  avoidableDeductionPreventedRupees: z.number().nonnegative().optional(),
+  notes: z.string().optional().nullable()
+}).refine(
+  (d) => d.actualApprovedPaise !== undefined || d.actualApprovedRupees !== undefined,
+  { message: 'Either actualApprovedPaise or actualApprovedRupees is required.' }
+);
+
+export type RecordSettlementRequest = z.infer<typeof RecordSettlementRequestSchema>;

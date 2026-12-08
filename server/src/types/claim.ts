@@ -405,6 +405,22 @@ export type ClaimReviewStatus =
   | 'MANUALLY_REVIEWED'
   | 'APPROVED';
 
+export interface ActualSettlementRecord {
+  recordedAt: string;
+  settlementDate?: string | null;
+  insurerName?: string | null;
+  tpaName?: string | null;
+  actualApprovedPaise: MoneyMinor;
+  actualDeductedPaise: MoneyMinor;
+  tpaQueryRaised: boolean;
+  tpaQueryReason?: string | null;
+  avoidableDeductionPreventedPaise: MoneyMinor;
+  predictedInsurerPayablePaise: MoneyMinor;
+  predictionErrorPaise: MoneyMinor;
+  predictionErrorPercent: number;
+  notes?: string | null;
+}
+
 export interface ClaimAssessmentState {
   /** Unique claim identifier (e.g., 'clm_98218_2026') */
   claimId: string;
@@ -438,6 +454,9 @@ export interface ClaimAssessmentState {
 
   /** Audit trace identifier for tracking calculation provenance */
   traceId: string;
+
+  /** Actual TPA settlement ground truth (recorded post-discharge for calibration) */
+  actualSettlement?: ActualSettlementRecord | null;
 
   /** Timestamps */
   createdAt: string;
