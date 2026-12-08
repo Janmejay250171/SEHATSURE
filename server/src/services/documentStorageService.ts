@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import { SavedDocument, ISavedDocument, DocumentCategory, AnalysisStatus } from '../models/SavedDocument.js';
@@ -86,8 +87,7 @@ export class DocumentStorageService {
     // Relative storage path from repository root for portability
     const relativePath = path.relative(path.resolve(__dirname, '../../'), fullDiskPath).replace(/\\/g, '/');
 
-    // Create persistent MongoDB record
-    const documentRecord = await SavedDocument.create({
+    const metadataPayload = {
       _id: documentId,
       documentId,
       userId,
@@ -98,12 +98,19 @@ export class DocumentStorageService {
       storagePath: relativePath,
       contentHashSha256,
       category,
-      analysisStatus: analysisSnapshot ? 'processed' : 'pending',
+      analysisStatus: (analysisSnapshot ? 'processed' : 'pending') as AnalysisStatus,
       relatedEntityId: relatedEntityId || null,
       analysisSnapshot: analysisSnapshot || null,
       modelVersion,
-      retentionStatus: 'active'
-    });
+      retentionStatus: 'active' as const
+    };
+
+    if (mongoose.connection.readyState !== 1) {
+      return metadataPayload as unknown as ISavedDocument;
+    }
+
+    // Create persistent MongoDB record
+    const documentRecord = await SavedDocument.create(metadataPayload);
 
     return documentRecord;
   }

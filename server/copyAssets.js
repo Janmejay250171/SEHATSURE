@@ -18,3 +18,13 @@ if (fs.existsSync(srcMl)) {
   }
   console.log('[Build] Copied ML model artifacts to dist/ml');
 }
+
+const srcHelper = path.join(__dirname, 'src', 'utils', 'pdfExtractorHelper.cjs');
+const distUtils = path.join(__dirname, 'dist', 'utils');
+if (fs.existsSync(srcHelper)) {
+  if (!fs.existsSync(distUtils)) {
+    fs.mkdirSync(distUtils, { recursive: true });
+  }
+  fs.copyFileSync(srcHelper, path.join(distUtils, 'pdfExtractorHelper.cjs'));
+  console.log('[Build] Copied pdfExtractorHelper.cjs to dist/utils');
+}

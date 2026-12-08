@@ -451,7 +451,7 @@ export default function HospitalDiscoveryPage({
         procedure: selectedProcedure || undefined,
         canonicalProcedureId: canonicalId,
         roomType: selectedRoom,
-        networkOnly: Boolean(policy?.insurer) || networkOnly
+        networkOnly: Boolean(networkOnly)
       });
 
       setHospitals(res.hospitals || []);
@@ -587,8 +587,8 @@ export default function HospitalDiscoveryPage({
   const filteredHospitals = useMemo(() => {
     let list = [...enrichedHospitals];
 
-    // If an insurer policy is active, strictly filter to hospitals that accept this insurer in all sorting features
-    if (policy?.insurer || networkOnly) {
+    // Filter to verified network hospitals only when Network Only toggle is active
+    if (networkOnly) {
       list = list.filter((item) => item.networkInfo?.networkStatus === 'verified');
     }
 

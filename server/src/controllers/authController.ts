@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { User, SavedHospitalData } from '../models/User.js';
 import { Policy } from '../models/Policy.js';
 
@@ -23,6 +24,9 @@ function generateToken(): string {
 }
 
 export async function getUserFromRequest(req: Request) {
+  if (mongoose.connection.readyState !== 1) {
+    return null;
+  }
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;

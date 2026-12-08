@@ -814,22 +814,35 @@ export default function CoverageSummaryPage({
           <h2 className="feature-title">Sub-Limits & Waiting Periods</h2>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {(policy.cataractRestriction || policy.subLimits?.Cataract || policy.subLimits?.cataract) && (
-              <div className="detail-row">
-                <span className="detail-label">
-                  Cataract Treatment
-                  <span style={{ display: 'block', fontSize: '10px', color: '#166534', marginTop: '2px' }}>
-                    Document-Stated
+            {(() => {
+              const cataractEntry = Object.entries(policy.subLimits || {}).find(
+                ([k]) => k.toLowerCase().includes('cataract')
+              );
+              const cataractCap = cataractEntry ? Number(cataractEntry[1]) : null;
+              const cataractWait = Object.entries(policy.waitingPeriods?.procedures || {}).find(
+                ([k]) => k.toLowerCase().includes('cataract')
+              )?.[1];
+              if (!policy.cataractRestriction && !(cataractCap && cataractCap > 0)) return null;
+              const displayLimit = policy.cataractRestriction || `Up to ₹${cataractCap.toLocaleString('en-IN')} per eye`;
+              return (
+                <div className="detail-row">
+                  <span className="detail-label">
+                    Cataract Treatment
+                    <span style={{ display: 'block', fontSize: '10px', color: '#166534', marginTop: '2px' }}>
+                      Document-Stated
+                    </span>
                   </span>
-                </span>
-                <span className="detail-value" style={{ textAlign: 'right' }}>
-                  <span>{policy.cataractRestriction || 'Up to 15% of Sum Insured, subject to maximum ₹25,000 per eye'}</span>
-                  <span style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                    Additional restriction: First two years exclusion
+                  <span className="detail-value" style={{ textAlign: 'right' }}>
+                    <span>{displayLimit}</span>
+                    {cataractWait && (
+                      <span style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+                        Waiting period: {cataractWait}
+                      </span>
+                    )}
                   </span>
-                </span>
-              </div>
-            )}
+                </div>
+              );
+            })()}
 
             <div className="detail-row">
               <span className="detail-label">Procedure Caps</span>

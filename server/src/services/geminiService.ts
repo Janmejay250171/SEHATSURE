@@ -103,8 +103,8 @@ export interface ExtractionResult {
 
 export class GeminiService {
   private genAI: GoogleGenerativeAI | null = null;
-  private primaryModel = config.geminiModel || 'gemini-3.8-flash';
-  private fallbackModel = 'gemini-flash-latest';
+  private primaryModel = config.geminiModel || 'gemini-3.1-flash-lite';
+  private fallbackModel = this.primaryModel === 'gemini-3.5-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-3.5-flash-lite';
 
   constructor(apiKey?: string) {
     const key = apiKey || config.geminiApiKey;
@@ -163,7 +163,10 @@ export class GeminiService {
       let lastError: any = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const result = await model.generateContent(parts);
+          const timeoutPromise = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Gemini extraction request timed out (25s)')), 25000)
+          );
+          const result = await Promise.race([model.generateContent(parts), timeoutPromise]);
           return result.response.text();
         } catch (err: any) {
           lastError = err;

@@ -93,8 +93,8 @@ export default function ClaimAdjudicationPage({
 
   // Sync activePolicy if provided
   useEffect(() => {
-    if (activePolicy && activePolicy.policyId) {
-      setPolicyFamilyId(activePolicy.policyId);
+    if (activePolicy && (activePolicy._id || activePolicy.policyId)) {
+      setPolicyFamilyId(activePolicy._id || activePolicy.policyId);
     }
   }, [activePolicy]);
 
@@ -181,8 +181,11 @@ export default function ClaimAdjudicationPage({
       if (extracted.hospitalName) setHospitalName(extracted.hospitalName);
       if (extracted.billDate) setTreatmentDate(extracted.billDate);
 
-      // Run assessment on extracted invoice
-      await runAssessment(billObj, policyFamilyId, extracted.billDate || treatmentDate);
+      const targetFamilyId = activePolicy?._id || activePolicy?.policyId || policyFamilyId;
+      setPolicyFamilyId(targetFamilyId);
+
+      // Run assessment on extracted invoice against active uploaded policy (or selected family)
+      await runAssessment(billObj, targetFamilyId, extracted.billDate || treatmentDate);
     } catch (err) {
       setUploadError(err.message || 'Failed to extract itemized bill PDF.');
     } finally {
@@ -195,9 +198,10 @@ export default function ClaimAdjudicationPage({
     setAssessmentError(null);
 
     try {
+      const isUsingActivePolicy = Boolean(activePolicy?._id && (famId === activePolicy._id || famId === activePolicy.policyId));
       const assessment = await createClaimAssessment({
         policyFamilyId: famId,
-        policyId: activePolicy?._id || null,
+        policyId: isUsingActivePolicy ? activePolicy._id : null,
         treatmentDate: tDate,
         bill: billObj
       });

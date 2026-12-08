@@ -61,8 +61,8 @@ export interface ChatQueryContext {
 
 export class PolicyChatService {
   private genAI: GoogleGenerativeAI | null = null;
-  private primaryModel = config.geminiModel || 'gemini-3.8-flash';
-  private fallbackModel = 'gemini-flash-latest';
+  private primaryModel = config.geminiModel || 'gemini-3.1-flash-lite';
+  private fallbackModel = this.primaryModel === 'gemini-3.5-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-3.5-flash-lite';
 
   constructor() {
     const key = config.geminiApiKey || process.env.GEMINI_API_KEY;
@@ -1104,9 +1104,15 @@ CORE RULES:
     };
 
     try {
-      const result = await model.generateContent([
-        { text: systemPrompt },
-        { text: `CONTEXT:\n${JSON.stringify(contextPayload, null, 2)}` }
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('PolicyChat Gemini request timed out (15s)')), 15000)
+      );
+      const result = await Promise.race([
+        model.generateContent([
+          { text: systemPrompt },
+          { text: `CONTEXT:\n${JSON.stringify(contextPayload, null, 2)}` }
+        ]),
+        timeoutPromise
       ]);
       const rawText = result.response.text();
       const parsed = JSON.parse(rawText);

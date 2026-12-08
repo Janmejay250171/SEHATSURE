@@ -94,13 +94,24 @@ export async function uploadPolicy(req: Request, res: Response): Promise<void> {
 
     extractedData.rawTextRef = `uploads/${policyId}.pdf`;
 
-    const policyDoc = await Policy.create({
-      _id: policyId,
-      confirmedByUser: false,
-      ...extractedData
-    });
+    let policyJson: any;
+    if (mongoose.connection.readyState === 1) {
+      const policyDoc = await Policy.create({
+        _id: policyId,
+        confirmedByUser: false,
+        ...extractedData
+      });
+      policyJson = policyDoc.toJSON();
+    } else {
+      policyJson = {
+        _id: policyId,
+        confirmedByUser: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        ...extractedData
+      };
+    }
 
-    const policyJson = policyDoc.toJSON();
     const missingRequired = getMissingTier1Fields(policyJson);
     const lowConfidence = getLowConfidenceFields(policyJson);
 

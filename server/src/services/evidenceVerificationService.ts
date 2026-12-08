@@ -470,7 +470,7 @@ export class EvidenceVerificationService {
     }
 
     try {
-      const model = this.genAI.getGenerativeModel({ model: config.geminiModel || 'gemini-3.8-flash' });
+      const model = this.genAI.getGenerativeModel({ model: config.geminiModel || 'gemini-3.1-flash-lite' });
 
       const prompt = `You are an insurance policy evidence verifier for Indian health insurance claims.
 Evaluate whether the retrieved policy evidence supports or excludes the hospital bill item.
